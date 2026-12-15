@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>p2 news: perl5 and perl6 on potion // perl11 blog</title>
+
+    <meta charset="utf-8">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="author" content="perl11">
+    
+    
+
+        <meta property="og:title" content="p2 news: perl5 and perl6 on potion" />
+    <meta property="og:description" content="" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en" />
+    <meta property="og:url" content="https://perl11.github.io/blog/p2-pvip.html" />
+    
+
+    <link rel="shortcut icon" href="/favicon.ico">
+
+    <link href="https://perl11.github.io/blog/webfonts/ptserif/main.css" rel='stylesheet' type='text/css'>
+    <link href="https://perl11.github.io/blog/webfonts/source-code-pro/main.css" rel="stylesheet" type="text/css">
+
+    <link rel="stylesheet" href="https://perl11.github.io/blog/css/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/styles/tomorrow.min.css" crossorigin="anonymous" />
+    <link href="http://gmpg.org/xfn/11" rel="profile">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="">
+
+    <meta name="generator" content="Hugo 0.165.0">
+</head>
+
+
+<body>
+<div id="container">
+    <header id="header">
+    <div id="header-outer" class="outer">
+        <div id="header-inner" class="inner">
+            <a id="main-nav-toggle" class="nav-icon" href="javascript:;"></a>
+            <a id="logo" class="logo-text" href="https://perl11.github.io/blog/index.html">perl11 blog</a>
+            <nav id="main-nav">
+                <a class="main-nav-link" href="https://perl11.github.io/">perl11.github.io</a>
+                <a class="main-nav-link" href="https://perl11.github.io/cperl/STATUS.html">cperl</a>
+                <a class="main-nav-link" href="https://www.rperl.org/">rperl</a>
+                <a class="main-nav-link" href="https://github.com/perl11/cperl/">cperl@github</a>
+                <a class="main-nav-link" href="https://docs.perl6.org/">perl6 docs</a>
+                
+            </nav>
+            <nav id="sub-nav">
+                <div id="search-form-wrap">
+                </div>
+            </nav>
+        </div>
+    </div>
+</header>
+
+    <section id="main" class="outer">
+        <article class="article article-type-post" itemscope itemprop="blogPost">
+    <div class="article-inner">
+        
+        <header class="article-header">
+            <h1 class="article-title" itemprop="name">p2 news: perl5 and perl6 on potion</h1>
+        </header>
+        
+        <div class="article-meta">
+            <a href="/blog/p2-pvip.html" class="article-date">
+                <time datetime='2026-12-15T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-15</time>
+            </a>
+            
+            
+            
+        </div>
+        <div class="article-entry" itemprop="articleBody">
+            <h1 id="introduction">Introduction</h1>
+<p><a href="https://github.com/perl11/p2">p2</a> is the sister project of
+<a href="https://github.com/perl11/cperl">cperl</a>: a perl5 and perl6 frontend on top of
+why the lucky stiff&rsquo;s <a href="https://github.com/perl11/p2/blob/p2/README.potion.md">potion</a>
+VM, with its JITs, its small generational GC and its &ldquo;everything is an object,
+even the AST&rdquo; object model. p2 stands for two perls, perl5 and perl6, hence 5+6=11.</p>
+<p>Like cperl, p2 was dormant for many years.  In March 2026 it got a new
+perl11.com domain, a perl6 parser, in June a first perl6 runtime, and since
+October 2026 it is under heavy development again: about 780 commits from
+October 4 to November 10, roughly 370 of them on the perl5 frontend and 120
+on the perl6 frontend, the rest on the VM, the JITs, the GC, the build and
+the CI.  This post summarizes what is new.  The details are in the
+<a href="https://github.com/perl11/p2/blob/p2/ChangeLog">ChangeLog</a>, the
+<a href="https://github.com/perl11/p2/tree/p2/doc">docs</a> and the git log.</p>
+<h1 id="the-p6-frontend-pvip">The p6 frontend: pvip</h1>
+<p>p2 needs two parsers, one for perl5 and one for perl6, to run existing <code>.pl</code>
+and <code>.p6</code>/<code>.raku</code> files. Tokuhiro Matsuno (<a href="https://github.com/tokuhirom">tokuhirom</a>)
+wrote <a href="https://github.com/tokuhirom/pvip">pvip</a> in 2013, a perl6 parser in C
+based on the same PEG parser generator, greg, which p2 uses for its own grammars.
+On March 19, 2026 p2 imported its grammar as <code>syn/syntax-p6.y</code> (&ldquo;was pvip.y from
+<a href="https://github.com/tokuhirom/pvip%22)">https://github.com/tokuhirom/pvip&quot;)</a>, via Claude Fable together with a new translator,
+<code>syn/pvip_to_pn.c</code>, which maps the pvip <code>PVIPNode</code> tree to potion&rsquo;s <code>PNSource</code>
+AST. The rest of the pipeline is unchanged: the same compiler <code>core/compile.c</code>
+emits the same register bytecode, which then runs in the bytecode VM or the JIT.</p>
+<pre><code>use p6 { raw_text }
+     |
+syntax-p5.y  --captures raw text--&gt;  AST_MSG(PN_p6, raw)
+     |
+compile.c  --dlopen libsyntax-p6.so--&gt;  syntax_parse(P, raw, file)
+     |
+syn/pvip_to_pn.c  --pvip parser + translator--&gt;  PVIPNode* -&gt; PNSource
+     |
+compile.c  --existing compiler, unchanged--&gt;  PNProto bytecode
+     |
+VM  --method dispatch into the libp6 runtime--&gt;  p6_range(), p6_junc_and(), ...
+</code></pre>
+<p>The initial translator handled all 192 <code>PVIP_NODE_*</code> types. About 70% map
+directly to existing potion AST nodes (arithmetic, comparisons, control flow,
+functions, basic OOP), the other 30% are perl6 specific and are translated to
+calls of <code>p6_*</code> functions in a new runtime library, <code>libp6</code>: ranges, sequences,
+reductions, junctions, roles, smartmatch, <code>Whatever</code>, &hellip; (see
+<a href="https://github.com/perl11/p2/blob/p2/doc/p6.md">doc/p6.md</a>).</p>
+<p>The perl6 parser is selected by the <code>-6</code> switch, by <code>use p6;</code> or <code>use v6;</code> for the
+rest of a file, by a <code>use p6 { ... }</code> block inside perl5 code, or by the file
+extension <code>.p6</code>/<code>.raku</code>:</p>
+<pre><code>use p6 { say &quot;Hello, World!&quot; }   # block form
+use p6;                          # whole-file form
+p2 -6 -e'say &quot;Hello, World!&quot;'    # cmdline
+</code></pre>
+<p>The first libp6 runtime came in June (about 100 functions: constants, string
+and numeric ops, logical ops, smartmatch, ranges, coercions), together with the
+<code>-6</code> switch and <code>make test.p6</code>. In October most of the work went into the
+translator crashes found by running the roast spec tests: use statements, named
+subs and parameter signatures, for loops, class declarations, <code>$.attr</code>, slurpy
+params, regex literals, empty sources and many more. The sigils are not stripped
+anymore, so <code>$x</code> and <code>@x</code> are different variables, and syntax errors now set the
+exit code.</p>
+<h2 id="the-perl6-language">The perl6 language</h2>
+<p>The test files in <code>test/p6/</code> are plain raku scripts with the expected output in
+<code>#=&gt;</code> comments, and <code>make test.p6</code> cross-checks them against raku. Here is what
+the libp6 runtime and the translator support now, as of the commits:</p>
+<ul>
+<li>classes with <code>has</code>, attribute defaults and accessors, <code>method</code>, <code>submethod BUILD</code>,
+<code>Foo.new(...)</code> with named arguments, single inheritance (<code>class B is A</code>),
+multiple <code>is</code> with C3 order (shared with the p5 <code>mro 'c3'</code>), roles with
+<code>does</code>, <code>callsame</code>, <code>nextsame</code>, <code>callwith</code>, <code>SUPER::</code> and <code>obj.Class::meth</code>,</li>
+<li><code>multi sub</code> and <code>multi method</code> dispatch on arity and types, the most
+specific candidate first, <code>where</code> clauses (with blocks, Whatever, ranges,
+regexes and types), <code>proto</code> subs whose body wraps the multi dispatch,</li>
+<li>named parameters <code>:$x</code>, required <code>:$x!</code>, slurpy <code>*%rest</code>, sigilless
+parameters, default values, <code>returns TYPE</code> annotations, <code>is TRAIT</code> on subs,</li>
+<li>user defined operators <code>sub infix:&lt;..&gt;</code>, <code>prefix:&lt;..&gt;</code>, <code>postfix:&lt;..&gt;</code>,
+also called by name as <code>infix:&lt;op&gt;(..)</code>,</li>
+<li>the reduce meta-op <code>[+] [*] [~] [&lt;] [min] ...</code> (<code>[**]</code> reduces right to
+left), the <code>X</code> cross and <code>Z</code> zip operators, WhateverCode (<code>* %% 3</code>),
+chained comparisons <code>5 &lt; $x &lt; 25</code>,</li>
+<li><code>given</code>/<code>when</code>/<code>default</code>, <code>repeat { } while/until</code>, <code>loop</code>, <code>try</code> and <code>$!</code>,
+<code>CATCH { default { } }</code>, <code>next</code>/<code>last</code> in <code>grep</code>/<code>map</code> blocks, pointy
+blocks with unpacking signatures <code>-&gt; ($a, $b)</code>,</li>
+<li>list methods (<code>map grep sum max min unique flat sort reduce ...</code>), hash
+subscripts, pair keys, anonymous hashes, slices, hyper method calls
+<code>@a».m</code> and <code>@a&gt;&gt;.m</code>,</li>
+<li><code>s///</code> and <code>s:g///</code>, <code>rx/ /</code> and <code>rx:P5/ /</code>, <code>~~</code> against regexes and types,</li>
+<li>heredocs <code>q:to/DELIM/</code>, <code>qq:to</code>, <code>Q:to</code>, <code>EVAL</code>, <code>sprintf</code> (bigint aware),
+<code>slurp</code>, <code>spurt</code>, <code>.IO</code>, <code>.lines</code>, <code>.words</code>, the trig functions,
+<code>$?FILE</code>, <code>$*PROGRAM-NAME</code>, <code>$*PROGRAM</code> and generic <code>$*VAR</code> dynamic variables,</li>
+<li>bigint literals and exact bigint arithmetic (see below),</li>
+<li>the <code>Test</code> module as natives (<code>plan ok is isnt is-deeply like cmp-ok skip todo lives-ok dies-ok subtest ...</code>), for the roast spec tests.</li>
+</ul>
+<p>Multi dispatch with types and <code>where</code> clauses, from <code>test/p6/where.p6</code>:</p>
+<pre><code>multi sub f(Int $x) { &quot;int&quot; }
+multi sub f(Int $x where * &gt; 10) { &quot;big&quot; }
+multi sub f(Int $x where * &lt; 0) { &quot;neg&quot; }
+multi sub f($x) { &quot;any&quot; }
+say f(5);                        #=&gt; int
+say f(50);                       #=&gt; big
+say f(-3);                       #=&gt; neg
+say f(&quot;s&quot;);                      #=&gt; any
+</code></pre>
+<p>Roles and C3 inheritance, from <code>test/p6/role.p6</code>:</p>
+<pre><code>class Base { has $.z = 100; method id(){ 'base' }; method zz(){ $.z } }
+class L is Base { method id(){ 'l' } }
+class R is Base { method id(){ 'r' }; method only_r(){ 7 } }
+class D is L is R { }
+say D.new.id; #=&gt; l
+say D.new.only_r; #=&gt; 7
+</code></pre>
+<p>Reductions, cross and Whatever, from <code>test/p6/reduce-try.p6</code>:</p>
+<pre><code>say [*] 1..5;                    #=&gt; 120
+say [&lt;] 1,2,3;                   #=&gt; True
+say [**] 2,3,2;                  #=&gt; 512
+my @c = (1,2) X (3,4);
+say @c.elems;                    #=&gt; 4
+say (1..6).grep(* %% 3).join(&quot;,&quot;); #=&gt; 3,6
+</code></pre>
+<p>User defined operators, from <code>test/p6/operators.p6</code>:</p>
+<pre><code>sub infix:&lt;plus&gt;($a, $b) { $a + $b };
+sub prefix:&lt;neg&gt;($a) { 0 - $a };
+sub postfix:&lt;!&gt;($n) { $n * 2 };
+say 1 plus 2 plus 3;          #=&gt; 6
+say neg 5;                    #=&gt; -5
+say 4!;                       #=&gt; 8
+</code></pre>
+<h2 id="roast6">roast6</h2>
+<p>The perl6 spec tests (<code>test/roast6</code>, a submodule of
+<a href="https://github.com/perl6/roast">perl6/roast</a>) are run with the <code>-6</code> switch.
+<code>make test.roast6</code> runs the files listed in <code>OK_ROAST6</code> in <code>test/roast6.sh</code> with
+<code>prove</code>: these are the files which really pass (plan met, no failure) on every
+CI platform. There are 36 of them now. This is a small part of the spec, of
+course. Most of the roast work so far went into making the files parse and run
+without crashing, the open TODOs are tracked in <code>AGENTS.md</code>
+(e.g. the Sprintf tests need <code>.permutations</code>, <code>Pair.new</code> and the <code>|</code> slip
+operator, and <code>CATCH</code> does not rethrow yet).</p>
+<h1 id="p6-macros">p6 macros</h1>
+<p>p2 has perl6 macros with <code>quasi</code> blocks and <code>{{{ }}}</code> unquotes. A <code>macro</code> is
+compiled when its declaration is translated and run when a call is translated,
+with the ASTs of the arguments. The result is spliced into a copy of the quasi
+block. <code>quasi</code> and <code>macro</code> are reserved words now. From <code>test/p6/macro.p6</code>,
+checked against raku:</p>
+<pre><code>use experimental :macros;
+macro twice($e) { quasi { {{{$e}}} + {{{$e}}} } }
+say twice(21);                 #=&gt; 42
+macro scaled($a, $b) { quasi { {{{$a}}} * 10 + {{{$b}}} } }
+say scaled(4, 2);              #=&gt; 42
+say scaled(1 + 1, 3) + 1;      #=&gt; 24
+my $n = 5;
+say twice($n);                 #=&gt; 10
+</code></pre>
+<h1 id="p6-grammars-natively-compiled">p6 grammars, natively compiled</h1>
+<p>The parsers of p2 are exposed as proper potion objects now.
+A new <code>Syntax</code> class (<code>core/syntaxobj.c</code>)
+wraps the potion, p5 and p6 parsers and greg-compiled grammars, and all parser
+call sites go through <code>potion_syntax_parse</code>. <code>Syntax get(&quot;potion&quot;)</code> returns the
+parser of a language, <code>parse</code> and <code>parsefile</code> return its AST.</p>
+<p>A perl6 <code>grammar NAME { token|rule|regex R {..} }</code> is translated by libp6 into a
+greg grammar <code>.p2-syntax/NAME-&lt;hash&gt;.y</code>, compiled with <code>bin/greg</code> and the C
+compiler to a shared library, cached by the hash of its source, loaded with
+<code>dlopen</code> and bound to <code>NAME</code>. <code>NAME.parse(str)</code> is a full-string match, done
+by the compiled C parser.</p>
+<p>On top of that came, all in October:</p>
+<ul>
+<li><code>parse</code> returns a match object tree: every rule is a table with its submatches
+under the rule names, <code>~$m</code> is the matched text, <code>.from</code> and <code>.to</code> the positions,</li>
+<li>actions with <code>make</code> and <code>.made</code>, <code>subparse</code>, <code>$/</code> and <code>$&lt;name&gt;</code>, <code>&lt;.rule&gt;</code>
+(non-capturing), <code>&lt;!before ...&gt;</code>, the ratchet marker and character class
+lookaheads,</li>
+<li>grammar inheritance: <code>grammar B is A</code> inherits the rules of <code>A</code>,</li>
+<li><code>proto token</code> with <code>op:sym&lt;..&gt;</code> alternatives,</li>
+<li>the <code>~</code> goal operator: <code>'(' ~ ')' &lt;inner&gt;</code>.</li>
+</ul>
+<p>From <code>test/p6/grammar-actions.p6</code>:</p>
+<pre><code>grammar Calc {
+    token TOP { &lt;num&gt; [ '+' &lt;num&gt; ]* }
+    token num { &lt;[0..9]&gt;+ }
+}
+class Act {
+    method num($/) { make +$/ }
+    method TOP($/) { my $s = 0; for $&lt;num&gt; -&gt; $n { $s += $n.made }; make $s }
+}
+my $m = Calc.parse(&quot;1+22+3&quot;, :actions(Act.new));
+say $m.made;                 #=&gt; 26
+
+grammar Ops {
+    token TOP { &lt;num&gt; &lt;op&gt; &lt;num&gt; }
+    token num { &lt;[0..9]&gt;+ }
+    proto token op {*}
+    token op:sym&lt;+&gt; { '+' }
+    token op:sym&lt;-&gt; { '-' }
+}
+say Ops.parse(&quot;3*4&quot;) ?? &quot;y&quot; !! &quot;n&quot;;       #=&gt; n
+say ~Ops.parse(&quot;3-4&quot;)&lt;op&gt;;                #=&gt; -
+</code></pre>
+<p>Only a subset of the perl6 regex syntax is translated so far.</p>
+<h1 id="the-p5-frontend">The p5 frontend</h1>
+<p>The perl5 frontend is the native greg grammar <code>syn/syntax-p5.y</code>, not pvip.
+It was driven by the perl5 test suite in <code>test/roast5</code>, a fork
+(<a href="https://github.com/perl11/roast5">perl11/roast5</a>) of the perl5 core <code>t/</code>
+tests with 482 files, which also carries the TR39 secure <code>mro/*_utf8.t</code> variants
+and the <code>op/sort.t</code> from cperl. The tests use p2&rsquo;s own <code>test/p5/test.pl</code>.
+In early October a lot of basic perl5 was missing: no ternary, no <code>||</code>/<code>&amp;&amp;</code>,
+no <code>.</code> concat, no string interpolation, no <code>qw</code>, no foreach, no real hashes.</p>
+<p>The current status from <code>AGENTS.md</code> (2026-11-02): 383 of the 482 roast5 files
+exit 0. That is an exit-code count: a file can still print <code>not ok</code> lines and
+exit 0. The strict list is <code>OK_ROAST</code> in <code>test/roast5.sh</code>, the files that fully
+pass; it has 92 files now and is run by <code>make test</code>. The remaining failures are
+documented in <code>AGENTS.md</code>: regex-eval features (<code>(?{ })</code>, <code>(??{ })</code>, <code>\C</code>),
+POSIX signal delivery (<code>alarm</code> with <code>$SIG{ALRM}</code>), <code>state sub</code> lexical subs,
+autovivification on reads, and some exotic parses.</p>
+<p>Besides roast5 there are now 165 regression tests in <code>test/p5/</code>, run by
+<code>make test.p5</code> and cross-checked against perl (except the p2-only ones).</p>
+<h2 id="perl5-features">perl5 features</h2>
+<p>A summary of what was added, grouped by theme. Every item is a commit, most
+with a test in <code>test/p5/</code>.</p>
+<ul>
+<li><strong>Syntax:</strong> ternary, <code>|| &amp;&amp; // or and not xor</code>, <code>.</code> and <code>x</code>, <code>..</code> and <code>...</code>
+ranges (also string ranges), <code>**</code> with perl&rsquo;s precedence, chained
+assignments, <code>qw</code> with any delimiter, <code>q</code> <code>qq</code> with any delimiter (also
+non-ASCII ones), heredocs (also several per line, quoted tags, backticks),
+POD between statements, <code>__END__</code>/<code>__DATA__</code>, <code>10_000</code> digit separators,
+<code>\Q \U \L \E</code>, <code>format</code> blocks are stripped, unicode identifiers.</li>
+<li><strong>Control flow:</strong> <code>foreach</code> with <code>$_</code> and aliasing of the elements, C-style
+<code>for</code>, <code>while</code>/<code>until</code>/<code>unless</code>, statement modifiers, <code>do BLOCK</code>, <code>do {} while</code>, labels (also lowercase and unicode), <code>last</code>/<code>next</code>/<code>redo</code>,
+<code>continue</code> blocks, <code>goto &amp;sub</code>, <code>wantarray</code>, <code>BEGIN</code> and <code>END</code> blocks.</li>
+<li><strong>Data:</strong> real hashes, references and arrow chains, anonymous arrays and
+hashes, slices (also hash and postfix deref slices <code>-&gt;@* -&gt;%* -&gt;@[..]</code>),
+<code>exists</code>/<code>delete</code> on elements and slices, <code>local</code> on scalars, arrays,
+hashes and elements, <code>our</code>, <code>state</code> variables, autovivification on stores,
+<code>splice</code>, <code>each</code>/<code>keys</code>/<code>values</code>, <code>tie</code>/<code>tied</code>/<code>untie</code>,
+typeglobs (<code>*name = sub {..}</code>, <code>*name{CODE}</code>, <code>*{&quot;Pkg::$n&quot;}</code>, <code>local(*F)</code>).</li>
+<li><strong>Subs:</strong> <code>@_</code>, prototypes (incl. <code>(&amp;...)</code> block calls and <code>\[$@%&amp;*]</code>),
+coderefs, <code>&amp;foo</code>, <code>&amp;$c()</code>, <code>$h{cb}-&gt;()</code>, chained calls, calling a sub
+before its definition, sub attributes.</li>
+<li><strong>OO:</strong> packages as classes: <code>bless</code>, <code>@ISA</code> with DFS and <code>use mro 'c3'</code>,
+<code>SUPER::</code>, <code>next::method</code>, <code>can</code>/<code>isa</code>/<code>DOES</code>, <code>AUTOLOAD</code>, <code>use overload</code>,
+<code>UNIVERSAL</code>, and the perl 5.38+ <code>class</code> feature with <code>field</code>, <code>:param</code>,
+<code>:reader</code>, <code>method</code>, <code>ADJUST</code> and <code>:isa</code>.</li>
+<li><strong>Builtins:</strong> <code>lc uc reverse substr index rindex join sprintf split map grep sort chomp chop pos quotemeta oct hex chr ord</code>, math functions, <code>sprintf</code>
+rewritten (<code>%b</code>, <code>*</code>, <code>%N$</code>, <code>%vd</code>), <code>localtime</code>/<code>gmtime</code>, <code>use constant</code>,
+<code>pack</code>/<code>unpack</code> (cross-checked against perl 5.42.3), the magic string
+increment (<code>&quot;az&quot;++</code> is <code>&quot;ba&quot;</code>), string bitwise <code>&amp; | ^</code>.</li>
+<li><strong>Regex:</strong> see below.</li>
+<li><strong>I/O and the command line:</strong> file handles, <code>open</code> with 2 and 3 args, dup
+opens, command pipes, <code>&lt;&gt;</code>/<code>&lt;STDIN&gt;</code>, <code>read sysread seek tell eof fileno getc flock binmode</code>, <code>$/ $\ $, $&quot;</code>, file tests (also stacked <code>-f -e $file</code>
+and on typeglobs), file system builtins, <code>glob</code> and <code>&lt;*.c&gt;</code>, <code>system</code>,
+backticks, <code>%ENV</code>, <code>%Config</code>, <code>%INC</code>, the switches <code>-n -p -i -l -a -F -0 -x -e -E</code> and <code>#!</code> switches, <code>$SIG{__WARN__}</code> and <code>$SIG{__DIE__}</code>, <code>die</code> and
+<code>warn</code> with &quot; at FILE line N.&rdquo;, <code>die</code> with a reference or object.</li>
+<li><strong>Numbers:</strong> perl number semantics for <code>/ % **</code>, <code>%.15g</code> output, <code>use integer</code>/<code>no integer</code> block scoped via <code>$^H</code>, block scoped <code>%^H</code>, 64-bit
+unsigned <code>~ &lt;&lt; &gt;&gt;</code>, exact UV/IV via bigints.</li>
+<li><strong>Hints:</strong> <code>use</code>/<code>no</code> with a block, <code>$^H</code> and <code>%^H</code> at compile time; an
+<code>eval STRING</code> keeps the hints of its site.</li>
+</ul>
+<p>String bitwise ops, from <code>test/p5/bitwise.t</code>:</p>
+<pre><code>sub hx { my $s = shift; my $h = &quot;&quot;;
+  $h .= sprintf(&quot;%02x&quot;, ord(substr($s, $_, 1))) for 0 .. length($s) - 1;
+  return $h; }
+print hx(&quot;abc&quot; &amp; &quot;xyz&quot;), &quot;\n&quot;;        #=&gt; 606062
+print hx(&quot;ab&quot; | &quot;xyz&quot;), &quot; &quot;, length(&quot;ab&quot; | &quot;xyz&quot;), &quot;\n&quot;;    #=&gt; 797b7a 3
+print 7 &amp; 11, &quot; &quot;, 7 | 11, &quot; &quot;, 7 ^ 11, &quot;\n&quot;;  #=&gt; 3 15 12
+</code></pre>
+<p>Autovivification on stores, from <code>test/p5/autoviv-nested.t</code>:</p>
+<pre><code>my $d; $d-&gt;{x}[1]{y} = 7; print $d-&gt;{x}[1]{y}, &quot;\n&quot;; #=&gt; 7
+my %g; push @{$g{k}}, 1, 2; push @{$g{x}{y}}, 3; print &quot;@{$g{k}} @{$g{x}{y}}\n&quot;; #=&gt; 1 2 3
+my %e; print exists $e{a}{b} ? &quot;y&quot; : &quot;n&quot;, &quot;\n&quot;; #=&gt; n
+</code></pre>
+<p>Typeglobs, from <code>test/p5/glob-assign.t</code>:</p>
+<pre><code>my $c = &quot;red&quot;; *{&quot;Foo::$c&quot;} = sub { &quot;&lt;red&gt;&quot; }; $c = &quot;green&quot;; *{&quot;Foo::$c&quot;} = sub { &quot;&lt;green&gt;&quot; };
+print Foo-&gt;red, Foo-&gt;green, &quot;\n&quot;; #=&gt; &lt;red&gt;&lt;green&gt;
+*list = [1, 2, 3];
+*dict = { k =&gt; &quot;v&quot; };
+print &quot;@list $dict{k}\n&quot;; #=&gt; 1 2 3 v
+</code></pre>
+<p><code>sort SUBNAME LIST</code>, from <code>test/p5/map-expr-sort-sub.t</code>:</p>
+<pre><code>sub backwards { $b &lt;=&gt; $a }
+my @e = sort backwards (3, 1, 2);
+say &quot;@e&quot;;                                 #=&gt; 3 2 1
+</code></pre>
+<p>The perl5-only natives moved out of the core into <code>lib/p5</code> (<code>libp5</code>), next to
+<code>libp6</code>: the p5 string, number, OO, file, glob, tie, class and pack functions.</p>
+<h2 id="p5-macros-and-user-operators">p5 macros and user operators</h2>
+<p>p2 has the cperl macros (see <a href="https://perl11.github.io/blog/cperl-5.32c.html">cperl 5.32c</a>), with the
+syntax of cperl&rsquo;s <code>t/comp/macro.t</code>: <code>macro NAME(sig) { ... }</code>, <code>quasi { }</code>
+blocks and backtick unquotes, optional signature params <code>$b?</code>. The macro body
+runs at parse time, the call site is replaced by the returned quasi, and every
+expansion works on its own copy of the AST. From <code>test/p5/macro-expand.p2</code>:</p>
+<pre><code>macro bohr() {
+    my $q1 = quasi { 6 };
+    my $q2 = quasi { 6 * 10 };
+    my $q3 = quasi { 100 + 200 + 300 };
+    quasi { `$q1` + `$q2` + `$q3` }
+}
+print bohr(), &quot;\n&quot;; #=&gt; 666
+macro sq($x) { quasi { `$x` * `$x` } }
+print sq 7; print &quot;\n&quot;; #=&gt; 49
+</code></pre>
+<p>Operator macros: <code>:infix</code> macros can replace the builtin operators <code>+ - * / . == &lt; &gt; &lt;= &gt;=</code>, and new <code>:prefix</code>, <code>:postfix</code> and <code>:infix</code> operators can be
+declared with a symbol or a word as the operator. Since the macros are defined
+by parser actions after the parse, the source is pre-scanned for such
+declarations. From <code>test/p5/macro-userop.p2</code> and <code>test/p5/macro-infix.p2</code>:</p>
+<pre><code>macro '!!' :prefix ($o) { quasi { &quot;pre(&quot; . `$o` . &quot;)&quot; } }
+macro '??' :postfix ($o) { quasi { &quot;post(&quot; . `$o` . &quot;)&quot; } }
+macro comet :infix ($l, $r) { quasi { `$l` . &quot;&lt;&gt;&quot; . `$r` } }
+print !! &quot;a&quot;, &quot;\n&quot;; #=&gt; pre(a)
+print &quot;b&quot; ??, &quot;\n&quot;; #=&gt; post(b)
+print &quot;x&quot; comet &quot;y&quot;, &quot;\n&quot;; #=&gt; x&lt;&gt;y
+
+macro '*' :infix ($l, $r) { quasi { `$l` + `$r` } }
+print 3 * 4, &quot;\n&quot;; #=&gt; 7
+</code></pre>
+<h2 id="the-ast-matcher">The AST matcher</h2>
+<p><code>core/compile.c</code> has a new tree matcher, <code>potion_ast_match</code>, <code>potion_ast_find</code>
+and <code>potion_ast_walk</code>. Patterns are ordinary source trees with wildcards
+(<code>wild</code>, <code>some</code>, <code>rest</code>, <code>lead</code>, <code>alt</code>). The p5 grammar uses it for its tree
+rewrites, e.g. leading <code>my $x = shift;</code> or <code>my ($a, $b) = @_;</code> statements become
+plain parameters instead of the 12 hidden <code>@_</code> parameters (the <code>my $x = shift;</code>
+rewrite took <code>fib.pl</code> from 0.28s to 0.033s). The same matcher is available to macros as
+methods of the AST, see <a href="https://github.com/perl11/p2/blob/p2/doc/INTERNALS.md#the-ast-matcher">INTERNALS</a>.
+From <code>test/p5/macro-match.p2</code>:</p>
+<pre><code>macro isshift($e) { ref($e-&gt;match($e-&gt;pattern('$__0 = shift'))) ? quasi { 1 } : quasi { 0 } }
+print isshift($x = shift), &quot;\n&quot;; #=&gt; 1
+print isshift($x = $y), &quot;\n&quot;; #=&gt; 0
+macro rhs($e) { my $c = $e-&gt;match($e-&gt;pattern('$__0 = $__1')); $c-&gt;[1] }
+print rhs($a = 7), &quot;\n&quot;; #=&gt; 7
+</code></pre>
+<h1 id="the-vm-and-the-jits">The VM and the JITs</h1>
+<p>potion has a template JIT: each bytecode op is translated to a fixed snippet of
+machine code, without IR and register allocation. There is also a bytecode VM,
+selected with <code>-B</code>. Changes in this round:</p>
+<ul>
+<li><strong>ARM64:</strong> the AArch64 JIT <code>core/vm-arm.c</code> is implemented for the full opcode
+set (started October 8, finished October 18), for Apple Silicon and Linux
+aarch64. It lowers frame, register and control operations directly and calls
+the C runtime helpers for the complex object operations. Apple Silicon uses
+<code>MAP_JIT</code>, write-protection toggles and instruction cache flushes. Closures
+per loop iteration and continuations (callcc) work there too. The
+implementation guide is <a href="https://github.com/perl11/p2/blob/p2/doc/ARM64-JIT.md">doc/ARM64-JIT.md</a>.
+The ivar inline cache is still disabled on ARM64.</li>
+<li><strong>Method cache:</strong> the JIT&rsquo;ed per-vtable method cache (<code>vt-&gt;mcache</code>) existed
+since potion, but was never enabled, because it embedded closure pointers which
+became stale under the moving GC. It now maps the method name&rsquo;s uniq to the
+khash bucket index, so it holds no GC pointers. Implemented for x86, AArch64
+and PPC32. This bumped the version to 0.4.</li>
+<li><strong>x86-64:</strong> the Win64 calling convention, call sites padded to the widest
+native call, outgoing argument space, <code>''</code> is false in conditions, unsigned
+64-bit shifts, and an auto-disable of the JIT on kernels which reject
+executable mmaps (W^X, NetBSD).</li>
+<li><strong>VM:</strong> bytecode VM parity with the JIT for math and comparison ops, perl&rsquo;s
+0-is-false semantics in <code>-B</code>, 64-bit ops (a program may have more than 2047
+constants), closures capture the variable of their own loop iteration,
+integer overflow via the <code>__builtin_*_overflow</code> builtins, a fix for frame
+corruption when a call fills default arguments.</li>
+<li><strong>Speed:</strong> <code>@_</code> subs run in the x86-64 JIT now, and the quadratic signature
+walks are gone (<code>fib.pl</code> 9.3s to 0.8s), see also the parameter rewrite
+above.</li>
+</ul>
+<p>The README benchmarks for <code>fib 28</code>:</p>
+<table>
+	<thead>
+			<tr>
+					<th>Command</th>
+					<th>Time</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>perl example/fib.pl 28</code></td>
+					<td>0m0.439s</td>
+			</tr>
+			<tr>
+					<td><code>potion example/fib.pn 28</code></td>
+					<td>0m0.013s</td>
+			</tr>
+			<tr>
+					<td><code>p2 example/fib.p2 28</code></td>
+					<td>0m0.013s</td>
+			</tr>
+			<tr>
+					<td><code>raku example/fib.p6 28</code></td>
+					<td>0m0.569s</td>
+			</tr>
+			<tr>
+					<td><code>p2 example/fib.p6 28</code></td>
+					<td>0m0.018s</td>
+			</tr>
+	</tbody>
+</table>
+<p><code>test/bench-summary.sh</code> prints a table for more programs (ackermann, fib,
+nqueens, spectral-norm) with potion, perl, raku and p2. The README says
+itself that these runs are short and the ratios noisy, and perl is faster on
+some of them (ackermann, nqueens).</p>
+<h2 id="compiler-backends">Compiler backends</h2>
+<p><code>--compile=BACKEND</code> has two new backends besides the bytecode dump:</p>
+<ul>
+<li><code>--compile=c</code> emits readable C: every function of the program becomes a C
+function, which no bytecode interpreter or JIT executes. It compiles to a
+standalone executable or, with <code>-DPOTION_MODULE</code>, to a loadable module.</li>
+<li><code>--compile=exe</code> embeds the serialized bytecode in a temporary C file and
+builds an executable, for potion, p5 and p6 programs.</li>
+</ul>
+<p><code>make test</code> runs <code>test.compile-c</code>.</p>
+<h1 id="the-gc">The GC</h1>
+<p>The Qish-based generational, moving, conservative GC got many fixes, mostly
+found by the new test corpora and by a new stress mode: <code>-DP2_GCSTRESS</code>
+collects at every Nth allocation. It found missing write barriers (closure
+upvals, vtables, the AST, JIT upvals, loaded bytecode protos), raw pointers into
+moving strings across allocations, and unrooted parser state (the greg value
+stacks, nested parses). The conservative stack scan now spills the callee-saved
+registers first (values that lived only in a register were missed, flaky
+crashes on Windows x64), only accepts 8-byte aligned candidates, and uses an
+object start map in DEBUG builds and on Windows, so that a stale integer on the
+stack which is not the start of an object is ignored. There is a
+<code>potion_gc_root</code>/<code>potion_gc_unroot</code> API for slots in non-GC memory, and an
+ASAN recipe and build (<code>make ASAN=1</code>).</p>
+<h1 id="bigint">bigint</h1>
+<p>Integers beyond 63 bits are bigints now, with
+<a href="https://github.com/libtom/libtommath">libtommath</a> as a new core type
+<code>PN_TBIGINT</code>. The limbs live inline in the GC object, so the collector needs no
+finalizer, and ordinary values never allocate one: a result that fits is a
+tagged integer again. Integer overflow in the VM and the x86 JIT dispatches to
+the number method. p5 gets exact UV/IV results in perl&rsquo;s 64-bit range (<code>~0</code>,
+<code>1&lt;&lt;63</code>, <code>hex</code>/<code>oct</code>, <code>sprintf %d %u %x</code>) and a double beyond, like perl. p6
+gets exact bigint arithmetic, as in raku. From <code>test/p6/bigint.p6</code>:</p>
+<pre><code>say 9223372036854775807 + 1;      #=&gt; 9223372036854775808
+say 123456789012345678901234567890; #=&gt; 123456789012345678901234567890
+say 2 ** 100;                     #=&gt; 1267650600228229401496703205376
+say 2 ** 3 ** 2;                  #=&gt; 512
+</code></pre>
+<h1 id="regex">Regex</h1>
+<p>Regex matching uses the bundled <a href="https://github.com/PCRE2Project/pcre2">PCRE2</a>
+(updated to upstream main, 10.49-143), for p5 <code>=~</code> and <code>!~</code> and the p6 smartmatch.
+<code>Regex.compile(pattern, options)</code> returns persistent compiled expressions, which
+keep the PCRE2 code for repeated matches and replacements, with an explicit
+<code>close</code>. On the p5 side: <code>m//</code>, <code>s///</code> with <code>/g /e /r</code>, <code>tr///</code>, <code>qr//</code>, the
+<code>/imsx</code> and the no-op <code>/o /u /a /d</code> flags, <code>$1..</code>, <code>$&amp;</code>, <code>@-</code>, <code>@+</code>, <code>%+</code>,
+<code>m//gc</code> and <code>pos</code>, <code>m?pat?</code>, <code>split</code>, interpolation of variables in patterns.
+From <code>test/p5/regex.t</code>:</p>
+<pre><code>my $text = &quot;cafe/path-42&quot;;
+say $text =~ /path-[0-9]+/; #=&gt; 1
+my @c1 = $text-&gt;captures(&quot;(path)-([0-9]+)&quot;);
+say &quot;@c1&quot;; #=&gt; path-42 path 42
+say &quot;CAFE&quot; =~ /cafe/i; #=&gt; 1
+</code></pre>
+<h1 id="unicode-identifiers">Unicode identifiers</h1>
+<p>Identifiers in the potion, p5 and p6 grammars are checked against the Unicode
+XID_Start/XID_Continue ranges (generated from libu8ident), and p5 and p6 warn
+about mixed scripts and confusables per the TR39 security profile, as in cperl.
+The warnings name the source file and line. There is no NFC normalization yet.</p>
+<h1 id="the-debugger-and-the-repl">The debugger and the REPL</h1>
+<p><code>p2 -d</code> starts an interactive loop which evaluates perl5 code with readline
+(GH #25), <code>potion</code> without arguments one for potion code. In the <code>p2 -d</code> loop
+variables, arrays, hashes, subs and closures persist between lines, <code>local</code> is
+restored at the end of an input, and unclosed brackets, quotes and heredocs
+continue on the next line. <code>p2 -d file.pl</code> runs the instrumented VM and stops
+before every line, with the commands <code>:s :n :c :b :B :bl :subs :classes :methods</code> and <code>/r /l /u /v /p</code> to show the registers, locals, upvals, constants
+and paths of the frame. See <a href="https://github.com/perl11/p2/blob/p2/doc/debugger.md">doc/debugger.md</a>.</p>
+<pre><code>$ p2 -d
+p2 -d: q or ^D quits, h shows this help, any other line is evaluated as perl5, :subs ...
+&gt;&gt; 1+2
+=&gt; 3
+&gt;&gt; die &quot;boom\n&quot;
+boom
+&gt;&gt; q
+</code></pre>
+<h1 id="concurrency">Concurrency</h1>
+<p>Not much new here. For the asynchronous IO via libuv (<code>lib/aio.c</code>) the
+aio handles are pinned outside the GC heap and their callbacks rooted, and the
+bundled libuv was bumped from the 13-year-old 1.2.1 mirror to 1.51.0 and then to
+the 1.53 master. Continuations (callcc) work on Win64 and ARM64 now.
+There are no OS threads yet; p2 behaves like a perl built without ithreads
+(<code>require threads</code> dies). <a href="https://github.com/perl11/p2/blob/p2/doc/INTERNALS.md#the-threading-model-that-should-be-added">INTERNALS</a>
+describes the threading model that fits the existing code: one interpreter and
+birth region per OS thread, a shared old region, values copied between
+threads. The language level ideas (automatic threads, parallel loops,
+<code>atomic</code> blocks, spawn/sync) are collected in
+<a href="https://github.com/perl11/p2/blob/p2/doc/concurrency.md">doc/concurrency.md</a>,
+and <a href="https://github.com/perl11/p2/blob/p2/doc/UCONTEXT.md">doc/UCONTEXT.md</a> has
+notes on the lwan coroutines.</p>
+<h1 id="types">Types</h1>
+<p>The type system is still a design document,
+<a href="https://github.com/perl11/p2/blob/p2/doc/types.md">doc/types.md</a>, unchanged
+since 2015. As the README says, there are no type checks and type
+optimizations yet. What works are the dynamic types of the perl6 multi
+dispatch and <code>where</code> clauses above, and the separate Integer, Double and BigInt
+number types of the VM.</p>
+<h1 id="the-build-platforms-and-ci">The build, platforms and CI</h1>
+<ul>
+<li>CI on GitHub Actions: Linux with gcc and clang, macOS, Windows (MinGW,
+with a downloadable dist), FreeBSD, NetBSD and OpenBSD. <code>make test</code>
+runs the potion, p2, p5 and p6 tests, the roast5 and roast6 OK lists, the C
+backend and the REPL.</li>
+<li>Windows: <code>PN</code> is pointer-width on win64 and <code>PN_INT</code> 64 bit, the Win64 JIT
+calling convention, callcc on Win64, a mingw cross build, and the dlls are
+found next to the exe.</li>
+<li>The bundled dependencies are git submodules: libuv, libtommath, PCRE2,
+roast5 and roast6. macOS builds them without autotools.</li>
+<li><code>p2</code> finds its <code>lib/</code> directory relative to its own location, so it runs
+from the checkout and from an installed prefix.</li>
+<li>The docs are markdown only now, built with pandoc and doxygen, and there are
+<code>potion.1</code> and <code>p2.1</code> manpages.</li>
+</ul>
+<h1 id="whats-next">What&rsquo;s next</h1>
+<p>From the TODOs in <code>AGENTS.md</code>, the README and the docs:</p>
+<ul>
+<li>the remaining roast5 failures: regex-eval (<code>(?{ })</code>, <code>(??{ })</code>), signal
+delivery, lexical subs, autovivification on reads,</li>
+<li>many more roast6 files: Sprintf, <code>Pair</code>, slips, <code>CATCH</code> rethrow and typed
+exceptions, the perl6 regex syntax in grammars and <code>s///</code>,</li>
+<li>user defined syntax extensions with the <code>Syntax</code> objects, as planned in
+<a href="https://github.com/perl11/p2/blob/p2/doc/p2-extensions.md">p2-extensions</a>,</li>
+<li>the ivar inline cache on ARM64, open ends of <code>--compile=c</code> (tailcalls,
+continuations),</li>
+<li>OS threads, and the type checker and optimizer.</li>
+</ul>
+
+        </div>
+
+        
+        
+        <div class="article-toc" style="display:none;">
+            <h3>Contents</h3>
+            <nav id="TableOfContents">
+  <ul>
+    <li><a href="#the-perl6-language">The perl6 language</a></li>
+    <li><a href="#roast6">roast6</a></li>
+  </ul>
+
+  <ul>
+    <li><a href="#perl5-features">perl5 features</a></li>
+    <li><a href="#p5-macros-and-user-operators">p5 macros and user operators</a></li>
+    <li><a href="#the-ast-matcher">The AST matcher</a></li>
+  </ul>
+
+  <ul>
+    <li><a href="#compiler-backends">Compiler backends</a></li>
+  </ul>
+</nav>
+        </div>
+        
+        
+
+        
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.slim.min.js" integrity="sha256-/SIrNqv8h6QGKDuNoLGA4iret+kyesCkHGzVUUV0shc=" crossorigin="anonymous"></script>
+        <script>
+            (function() {
+                var $toc = $('#TableOfContents');
+                if ($toc.length > 0) {
+                    var $window = $(window);
+
+                    function onScroll(){
+                        var currentScroll = $window.scrollTop();
+                        var h = $('.article-entry h1, .article-entry h2, .article-entry h3, .article-entry h4, .article-entry h5, .article-entry h6');
+                        var id = "";
+                        h.each(function (i, e) {
+                            e = $(e);
+                            if (e.offset().top - 10 <= currentScroll) {
+                                id = e.attr('id');
+                            }
+                        });
+                        var active = $toc.find('a.active');
+                        if (active.length == 1 && active.eq(0).attr('href') == '#' + id) return true;
+
+                        active.each(function (i, e) {
+                            $(e).removeClass('active').siblings('ul').hide();
+                        });
+                        $toc.find('a[href="#' + id + '"]').parentsUntil('#TableOfContents').each(function (i, e) {
+                            $(e).children('a').addClass('active').siblings('ul').show();
+                        });
+                    }
+
+                    $window.on('scroll', onScroll);
+                    $(document).ready(function() {
+                        $toc.find('a').parent('li').find('ul').hide();
+                        onScroll();
+                        document.getElementsByClassName('article-toc')[0].style.display = '';
+                    });
+                }
+            })();
+        </script>
+        
+
+
+        
+        <footer class="article-footer">
+            <ul class="article-tag-list">
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/p2">p2
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/perl6">perl6
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/potion">potion
+                    </a>
+                </li>
+                
+            </ul>
+        </footer>
+        
+    </div>
+    
+<nav id="article-nav">
+    
+    <a href="/blog/cperl-5.32c.html" id="article-nav-newer" class="article-nav-link-wrap">
+        <div class="article-nav-title"><span>&lt;</span>&nbsp;
+            cperl 5.32c
+        </div>
+    </a>
+    
+    
+    <a href="/blog/bolt.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">Link-time and post-link optimizations&nbsp;<span>&gt;</span></div>
+    </a>
+    
+</nav>
+
+
+</article>
+
+        
+    </section>
+    <footer id="footer">
+    <div class="outer">
+        <div id="footer-info" class="inner">
+            &copy; 2017 perl11&nbsp;
+            Powered by <a href="https://gohugo.io" target="_blank">Hugo</a> with theme <a href="https://github.com/carsonip/hugo-theme-minos">Minos</a>
+        </div>
+    </div>
+    
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/highlight.min.js" integrity="sha256-KbfTjB0WZ8vvXngdpJGY3Yp3xKk+tttbqClO11anCIU=" crossorigin="anonymous"></script>
+    <script>hljs.initHighlightingOnLoad();</script>
+
+    
+    <script>
+        document.getElementById('main-nav-toggle').addEventListener('click', function () {
+            var header = document.getElementById('header');
+            if (header.classList.contains('mobile-on')) {
+                header.classList.remove('mobile-on');
+            } else {
+                header.classList.add('mobile-on');
+            }
+        });
+    </script>
+</footer>
+
+</div>
+</body>
+</html>

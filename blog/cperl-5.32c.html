@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>cperl 5.32c // perl11 blog</title>
+
+    <meta charset="utf-8">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="author" content="perl11">
+    
+    
+
+        <meta property="og:title" content="cperl 5.32c" />
+    <meta property="og:description" content="" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en" />
+    <meta property="og:url" content="https://perl11.github.io/blog/cperl-5.32c.html" />
+    
+
+    <link rel="shortcut icon" href="/favicon.ico">
+
+    <link href="https://perl11.github.io/blog/webfonts/ptserif/main.css" rel='stylesheet' type='text/css'>
+    <link href="https://perl11.github.io/blog/webfonts/source-code-pro/main.css" rel="stylesheet" type="text/css">
+
+    <link rel="stylesheet" href="https://perl11.github.io/blog/css/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/styles/tomorrow.min.css" crossorigin="anonymous" />
+    <link href="http://gmpg.org/xfn/11" rel="profile">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="">
+
+    <meta name="generator" content="Hugo 0.165.0">
+</head>
+
+
+<body>
+<div id="container">
+    <header id="header">
+    <div id="header-outer" class="outer">
+        <div id="header-inner" class="inner">
+            <a id="main-nav-toggle" class="nav-icon" href="javascript:;"></a>
+            <a id="logo" class="logo-text" href="https://perl11.github.io/blog/index.html">perl11 blog</a>
+            <nav id="main-nav">
+                <a class="main-nav-link" href="https://perl11.github.io/">perl11.github.io</a>
+                <a class="main-nav-link" href="https://perl11.github.io/cperl/STATUS.html">cperl</a>
+                <a class="main-nav-link" href="https://www.rperl.org/">rperl</a>
+                <a class="main-nav-link" href="https://github.com/perl11/cperl/">cperl@github</a>
+                <a class="main-nav-link" href="https://docs.perl6.org/">perl6 docs</a>
+                
+            </nav>
+            <nav id="sub-nav">
+                <div id="search-form-wrap">
+                </div>
+            </nav>
+        </div>
+    </div>
+</header>
+
+    <section id="main" class="outer">
+        <article class="article article-type-post" itemscope itemprop="blogPost">
+    <div class="article-inner">
+        
+        <header class="article-header">
+            <h1 class="article-title" itemprop="name">cperl 5.32c</h1>
+        </header>
+        
+        <div class="article-meta">
+            <a href="/blog/cperl-5.32c.html" class="article-date">
+                <time datetime='2026-12-15T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-15</time>
+            </a>
+            
+            
+            
+        </div>
+        <div class="article-entry" itemprop="articleBody">
+            <h1 id="introduction">Introduction</h1>
+<p>cperl is back. After four years of standstill (the last commit was in July 2022) the
+<a href="https://github.com/perl11/cperl">perl11/cperl</a> repository is unarchived and
+under active development again, thanks to the sponsoring of <strong>Anthropic</strong> with
+a Claude Ultra plan. Most of the work below was done in a few weeks with oh-my-pi
+as pair programmer: reading the old WIP branches from 2016-2020, rebasing them,
+finishing them, fixing the CI, benchmarking and writing the docs. Every change
+went through the full test suite on 12 CI configurations.</p>
+<p>This post describes the major new features of the upcoming <strong>cperl 5.32.0c</strong>.
+See <a href="https://perl11.github.io/cperl/STATUS.html">STATUS</a> and <a href="https://perl11.github.io/cperl/perlcdelta.html">perlcdelta</a> for the full list.</p>
+<h1 id="perl5-5320">perl5 5.32.0</h1>
+<p>cperl is now based on perl5 5.32.0 (<a href="https://github.com/perl11/cperl/issues/416">#416</a>),
+including the upstream chained comparisons <code>0 &lt; $x &lt;= $y &lt; 256</code> and the
+Unicode operators <code>≤ ≥ ≠</code> (<a href="https://github.com/perl11/cperl/issues/401">#401</a>),
+and all the perl5 security fixes since then, see below.
+It made no much sense to merge all of 5.34-5.44 into it, because perl5 development is still at glacial speed, and there was not much done. try/catch, their own attempt of classes, which make no sense at all without types, native booleans, <code>defer</code>/<code>finally</code>, <code>^^</code>, <code>for my ($k, $v)</code>, <code>0o</code> octals.</p>
+<h1 id="macros">Macros</h1>
+<p>Macros are already implemented in <a href="https://github.com/perl11/p2">p2</a>, see
+below. cperl now has them too, as S06-style macros harmonized with perl5
+(<a href="https://github.com/perl11/cperl/issues/261">#261</a>), with
+<code>use experimental 'macros';</code>. A <code>macro</code> is a lexical sub which runs at
+compile-time, when its call is parsed. It gets the syntax trees of its args, and
+the call is replaced by the syntax tree it returns. A <code>quasi</code> block quotes code,
+which is not run in the macro but returned as syntax tree. Inside a <code>quasi</code> the
+code in backticks is run in the macro, and its value is spliced into the quoted
+code: the syntax tree of a macro arg or of another <code>quasi</code>, or a plain value as
+literal.</p>
+<pre><code>use experimental 'macros';
+macro sq($x) { quasi { `$x` * `$x` } }
+print sq(7);                  # print 7 * 7;
+macro LOG($message) {
+    quasi { print STDERR `$message` } if DEBUG;
+}
+</code></pre>
+<p>The macros are hygienic: the lexicals of the macro itself in a <code>quasi</code> are
+captured as values, all other variables are looked up in the scope of the
+caller.</p>
+<pre><code>macro hygienic($ast) { my $x = 3; quasi { $x + `$ast` } }
+my $x = 4;
+print hygienic($x);           # 7
+</code></pre>
+<p>Operator macros are declared with a quoted symbol or a word and <code>:infix</code>,
+<code>:prefix</code> or <code>:postfix</code>. An <code>:infix</code> macro for a builtin binary operator
+replaces it in its lexical scope, others add new operators:</p>
+<pre><code>macro '+' :infix ($l, $r) { quasi { `$l` . `$r` } }
+macro '!!' :postfix ($o) {
+    quasi { die &quot;undefined\n&quot; unless defined `$o`; `$o` }
+}
+macro comet :infix ($l, $r) { quasi { `$l` . &quot;&lt;&gt;&quot; . `$r` } }
+</code></pre>
+<p>Not yet supported are <code>:circumfix</code> and <code>:postcircumfix</code> operators, the <code>quasi</code>
+attributes <code>:ast</code>, <code>:lang</code> and <code>:unquote</code>, the <code>COMPILING::</code> pseudo-package and
+the introspection of syntax trees. See
+<a href="https://perl11.github.io/cperl/perlcperl.html#Macros">perlcperl</a>.</p>
+<h1 id="p2-macros-and-natively-compiled-grammars">p2: macros and natively compiled grammars</h1>
+<p>The sister project <a href="https://github.com/perl11/p2">p2</a>, the perl5 and perl6 frontends
+on the potion VM with its jit, got the macros first, as planned since 2013 as
+compile-time parser extensions (see the
+<a href="https://github.com/perl11/p2/blob/master/doc/p2-extensions.md">p2 extensions</a>).
+The p6 frontend has perl6 macros with <code>quasi</code> and <code>{{{ }}}</code> unquotes, expanded when
+the call is translated, with the arguments as syntax trees:</p>
+<pre><code>use experimental :macros;
+macro twice($e) { quasi { {{{$e}}} + {{{$e}}} } }
+say twice(21);                 #=&gt; 42
+macro scaled($a, $b) { quasi { {{{$a}}} * 10 + {{{$b}}} } }
+say scaled(1 + 1, 3) + 1;      #=&gt; 24
+</code></pre>
+<p>The p5 frontend has operator macros: infix macros overriding the builtin
+<code>+ - * / . == &lt; &gt; &lt;= &gt;=</code>, and new prefix, postfix and word or symbol infix user
+operators.</p>
+<p>p2 also compiles <strong>perl6 grammars natively</strong>. A <code>grammar NAME { token|rule|regex R { ... } }</code> is translated at declaration time into a PEG grammar for greg, the
+parser generator p2 uses for its own syntax, compiled with the C compiler into a
+shared library, cached by the hash of its source in <code>.p2-syntax/</code>, loaded with
+<code>dlopen</code> and bound to <code>NAME</code>. So a grammar runs as native C parser code, not
+interpreted by a regex engine, and is only compiled again when it changes:</p>
+<pre><code>use v6;
+grammar Calc {
+    token TOP { &lt;num&gt; [ '+' &lt;num&gt; ]* }
+    token num { &lt;[0..9]&gt;+ }
+}
+say Calc.parse(&quot;1+22+3&quot;) ?? &quot;match&quot; !! &quot;no match&quot;; #=&gt; match
+</code></pre>
+<p><code>parse</code> returns a match object tree with <code>.from</code> and <code>.to</code>, <code>$/</code> and <code>$&lt;name&gt;</code>,
+with actions, <code>subparse</code>, <code>&lt;.rule&gt;</code>, <code>before</code>, <code>proto token</code> with
+<code>op:sym&lt;..&gt;</code> alternatives, ratchet, the <code>~</code> goal operator, and grammar
+inheritance with <code>grammar B is A</code>. It is a subset of perl6 grammars yet.
+The same Syntax objects wrap the potion, p5 and p6 parsers, which is the base
+for the dynamic syntax extensions planned for p2.</p>
+<h1 id="the-llvm-jit-perl--j">The LLVM jit, perl -j</h1>
+<p>The old 2017 LLVM jit branch (<a href="https://github.com/perl11/cperl/issues/220">#220</a>)
+did not even link anymore. It is now rewritten for current LLVM (15 to 22) with
+the ORC LLJIT, as the new extension <code>jit</code>, which links to libLLVM and is only
+loaded by the new switch <code>-j[N]</code>. A perl without <code>-j</code> does not load libLLVM, so
+the startup is unchanged.</p>
+<pre><code>./Configure -des -Dusellvmjit
+perl -j  script.pl  # jit the subs after their first call, the main program, hot loops
+perl -j3 script.pl  # after 3 calls
+</code></pre>
+<p>It is a method jit: one LLVM function per sub or hot loop, which calls the same
+pp functions for each op as the interpreter, but without the run loop dispatch.
+The <code>op_next</code> and <code>op_other</code> branches become direct jumps, and the constant
+fields of the ops are folded into the code. Sort blocks and regex code blocks,
+which are run by nested run loops, are jitted too, and hot loops in subs called
+only once are entered on-stack, with a counter on the loop back edge.</p>
+<h2 id="inlining-with-the-bitcode">Inlining with the bitcode</h2>
+<p>When clang of the same LLVM is found, <code>auto/jit/pp.bc</code> holds the LLVM bitcode of
+<code>pp_hot.c</code>, <code>pp.c</code> and <code>pp_type.c</code> with the typed and native ops. With
+<code>PERL_JIT_INLINE=1</code> the jit inlines the small pp functions (up to 100 LLVM
+instructions, or <code>PERL_JIT_INLINE=N</code>), with the addresses of the ops and of
+perl&rsquo;s globals as constants, and an O2 pass afterwards.</p>
+<h2 id="the-code-cache">The code cache</h2>
+<p>Loading the bitcode and compiling cost time. So with <code>PERL_JIT_CACHE=1</code> the jit
+saves the compiled code of each optree as an object file in <code>.jitcache/</code> next to
+the source file (or in the directory given), keyed by a hash of the perl, the
+jit, LLVM, the CPU, the inlining and the ops. A warm-up run dumps the prejitted
+code, and the later runs only load and link it, without live jitting:</p>
+<pre><code>PERL_JIT_CACHE=1 PERL_JIT_INLINE=1 perl -j s.pl  # warm-up, dumps
+PERL_JIT_CACHE=1 PERL_JIT_INLINE=1 perl -j s.pl  # loads the code
+</code></pre>
+<p>The live code embeds the addresses of the ops and of perl&rsquo;s functions as
+immediates. The cached code refers to them as relocations, resolved to the
+same immediates by the linker when loaded, so it is as fast. Only directories
+and files owned by the user and not writable by others are used, as the cached
+files are loaded as code.</p>
+<h2 id="performance">Performance</h2>
+<p>It is not faster yet. Current CPUs predict the indirect calls of the
+run loop very well, and the jitted code still calls the generic ops, which
+handle all types of values. Instructions of a warm call in millions, counted
+with the hardware counters, of the inlined live and cached code, and of the
+first cold run with the startup and compiling, or loading the cache:</p>
+<table>
+	<thead>
+			<tr>
+					<th>benchmark</th>
+					<th style="text-align: right">perl</th>
+					<th style="text-align: right">-j live</th>
+					<th style="text-align: right">-j cached</th>
+					<th style="text-align: right">first: perl</th>
+					<th style="text-align: right">live</th>
+					<th style="text-align: right">cached</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>concat</td>
+					<td style="text-align: right">895</td>
+					<td style="text-align: right">839</td>
+					<td style="text-align: right">868</td>
+					<td style="text-align: right">1791</td>
+					<td style="text-align: right">2478</td>
+					<td style="text-align: right">1772</td>
+			</tr>
+			<tr>
+					<td>fib</td>
+					<td style="text-align: right">330</td>
+					<td style="text-align: right">309</td>
+					<td style="text-align: right">306</td>
+					<td style="text-align: right">662</td>
+					<td style="text-align: right">1391</td>
+					<td style="text-align: right">648</td>
+			</tr>
+			<tr>
+					<td>loop</td>
+					<td style="text-align: right">1566</td>
+					<td style="text-align: right">1439</td>
+					<td style="text-align: right">1491</td>
+					<td style="text-align: right">3134</td>
+					<td style="text-align: right">3615</td>
+					<td style="text-align: right">3018</td>
+			</tr>
+			<tr>
+					<td>loop int</td>
+					<td style="text-align: right">981</td>
+					<td style="text-align: right">811</td>
+					<td style="text-align: right">813</td>
+					<td style="text-align: right">1964</td>
+					<td style="text-align: right">2423</td>
+					<td style="text-align: right">1662</td>
+			</tr>
+	</tbody>
+</table>
+<p>The cached code is within 4% of the live code, and a cold run with the cache is
+already faster than the interpreter. <code>loop int</code> uses the new native types, which
+the jit inlines: 17% fewer instructions. The real speedup needs ops specialized
+on the types of their values, which is the planned tracing jit.</p>
+<h1 id="native-types">Native types</h1>
+<p>The old <code>feature/gh14-native-types</code> branch from 2020 is finished and merged
+(<a href="https://github.com/perl11/cperl/issues/14">#14</a>). Expressions with the native
+<code>int</code>, <code>uint</code> and <code>num</code> lexicals and numeric constants are compiled to native
+ops, which pass raw unboxed values to each other on the stack, without SVs.
+Native int and uint arithmetic wraps around on overflow, as in C.</p>
+<pre><code>my int $s = 0;
+for my int $i (1..1000) { $s += $i * 2 }
+</code></pre>
+<p><strong>Natively typed arrays</strong>: <code>my int @a</code>, <code>my uint @a</code>, <code>my num @a</code> and shaped
+arrays like <code>my int @a[N]</code> store their values unboxed in one contiguous buffer,
+without an SV per element. This is a massive memory win: 1e6 <code>int</code> elements
+take about 8 MB instead of 33 MB, 4x less. Elements are only boxed when they
+reach generic code; aliases such as <code>\$a[0]</code>, <code>foreach</code>, <code>map</code>/<code>grep</code> and sub
+arguments go through a proxy which reads and writes the element, as for tied
+arrays. Native element fetch and store, <code>push</code>/<code>pop</code>, the length and <code>$#a</code> stay
+unboxed in native expressions, and numeric <code>sort</code> and <code>reverse</code> work in place on
+the raw buffer. Native arrays have no undef elements, new elements are 0. They
+cannot be tied or shared with <code>threads::shared</code>, and XS gets boxed values via
+<code>av_fetch</code>, never the raw buffer. B::C and the bytecode compiler save them
+natively too.</p>
+<pre><code>my int @a = (1..1_000_000);   # 8 MB, not 33 MB
+my int $sum = 0;
+$sum += $a[$_] for 0..$#a;
+</code></pre>
+<p>Native <code>str</code> is not done yet.</p>
+<h1 id="subs-the-inliner-and-the-op-cloner">Subs, the inliner and the op cloner</h1>
+<p>The <strong>sub inliner</strong> (<a href="https://github.com/perl11/cperl/issues/23">#23</a>) is finally
+merged. Small subs, up to 10 ops, with <code>@_</code> only accessed via <code>$_[N]</code>, <code>shift</code>
+or <code>pop</code>, without loops, calls, <code>caller</code>, <code>wantarray</code>, <code>goto</code>, <code>eval</code>, closures
+or <code>state</code> vars, are inlined into their callers. The pristine optree of each new
+sub is cloned into an inline cache by the new <strong>op cloner</strong>, which copies the
+optree with all its <code>op_next</code>/<code>op_other</code> links and remaps the pad slots into the
+caller&rsquo;s pad: named lexicals get hidden names, the targets new temps, and the
+<code>@_</code> accesses are replaced by the arguments. Constants and lexical arguments are
+aliased, all other arguments are evaluated once into hidden lexicals. Each
+inlined call is guarded by the new <code>cvcheck</code> op, which checks that the glob still
+holds the inlined sub, and otherwise does the original call, e.g. after Memoize,
+a redefinition or <code>local *name</code>. <code>no inline;</code> disables it lexically, <code>-Dk</code> shows
+the decisions.</p>
+<p>Many old bugs of subs and signatures are fixed:</p>
+<ul>
+<li><code>goto &amp;sub</code> into or between subs with signatures leaked the call depth, so
+100 calls of <code>goto &amp;Test::More::ok</code> warned &ldquo;Deep recursion&rdquo; although nothing
+recursed. A <code>goto</code> to a running signature sub reused its lexicals, the
+caller&rsquo;s <code>@_</code> was not restored, and <code>goto</code> between two signature subs with
+more than one argument crashed (<a href="https://github.com/perl11/cperl/issues/409">#409</a>).</li>
+<li><code>goto &amp;sub</code> from a signature sub to a sub without signature set the stack
+pointer of the signature call as <code>@_</code> of the caller, which corrupted <code>@_</code>.</li>
+<li>With <code>use feature 'signatures'</code> an empty <code>()</code> is an empty signature, not an
+empty prototype, as in perl5 (<a href="https://github.com/perl11/cperl/issues/405">#405</a>).</li>
+<li>Return types of coretypes, as in <code>sub f () :int</code>, were ignored when the type
+was not used before.</li>
+<li><code>Foo-&gt;import</code> without an import method left a freed dummy method in the
+stash, which namespace::autoclean and B saw as garbage
+(<a href="https://github.com/perl11/cperl/issues/427">#427</a>).</li>
+<li>B::Deparse deparses <code>foreach</code> loops again (<a href="https://github.com/perl11/cperl/issues/408">#408</a>).</li>
+<li><code>$SIG{__DIE__}</code> handlers leaving via <code>goto &amp;sub</code> recursed until they crashed
+(perl #123878).</li>
+</ul>
+<h1 id="classes-and-native-classes">Classes and native classes</h1>
+<ul>
+<li>
+<p>Classes use the C3 mro by default now, with <code>next::method</code>, <code>next::can</code> and
+<code>maybe::next::method</code>, without <code>use mro</code> (<a href="https://github.com/perl11/cperl/issues/312">#312</a>).</p>
+</li>
+<li>
+<p><strong>Native classes</strong> (<a href="https://github.com/perl11/cperl/issues/314">#314</a>):
+<code>class NAME :native</code>, <code>is repr(CStruct)</code>, <code>is repr(CUnion)</code> and
+<code>is repr(CPointer)</code> declare classes with mandatory native field types and the
+field layout of a C struct or union. Their objects are passed to extern subs
+as pointer to a C copy of their fields, which is copied back after the call;
+<code>ffi::sizeof</code> and <code>ffi::offsetof</code> return the C layout.</p>
+<pre><code>  use ffi;
+  class Point :native { has int $x; has int $y; }
+  extern sub memset(Point $p, int $c, size_t $n) :ptr;
+  my $p = Point-&gt;new(1, 2);
+  memset($p, 0, ffi::sizeof(&quot;Point&quot;)); # $p-&gt;x == 0
+</code></pre>
+</li>
+<li>
+<p><code>Mu::new</code> stored its arguments as aliases into the new object and shared the
+field defaults between all objects of a class; each object gets its own
+copies now. The field defaults and types are read from the class, not the
+current pad, so creating objects in subs, string evals or of classes from
+other files works.</p>
+</li>
+<li>
+<p>The ffi: lexical <code>my extern sub</code> and <code>state extern sub</code>, extern subs without
+arguments, <code>:symbol(&quot;SYM&quot;)</code>, proper argument and return type conversions, and
+package variables as <code>:native($lib)</code> arguments, which corrupted the outer pad
+with threads (<a href="https://github.com/perl11/cperl/issues/22">#22</a>).</p>
+</li>
+</ul>
+<h1 id="swisstable-hashes">SwissTable hashes</h1>
+<p>Google&rsquo;s <a href="https://abseil.io/blog/20180927-swisstables">SwissTable</a>
+(<a href="https://github.com/perl11/cperl/issues/378">#378</a>), as in my C version in
+<a href="https://github.com/rurban/ctl">rurban/ctl</a>, is now available as two compile
+options, both off by default:</p>
+<ul>
+<li><code>-Dusehashswiss</code>: open addressing with SwissTable control bytes, one entry per
+slot of <code>HvARRAY</code>, 7 bits of the hash per slot in a separate control byte
+array, compared 16 at once with SSE2 on x86_64, or 8 at once with portable
+SWAR code on all other platforms, also on 32-bit. Tombstones on delete, a max.
+load of 7/8 and quadratic probing over groups. <code>HE</code>, <code>HEK</code> and the API stay
+the same, XS walking <code>HvARRAY</code> via <code>HeNEXT</code> still works.</li>
+<li><code>-Accflags=-DPERL_HASH_SWISS_INLINE</code>: the slots of plain hashes hold the
+value, the hash and keys up to 8 bytes (4 on 32-bit) inline, without any <code>HE</code>
+allocation. Stashes keep <code>HE</code> slots. The <code>HE*</code> API returns temporary <code>HE</code>
+views of the slots, and <code>HvARRAY</code> is not available to XS anymore.</li>
+</ul>
+<p>The CPU time in ns per operation, optimized builds, medians of
+<code>Porting/bench-hash.pl</code>:</p>
+<table>
+	<thead>
+			<tr>
+					<th>case</th>
+					<th>keys</th>
+					<th style="text-align: right">chained</th>
+					<th style="text-align: right">swiss</th>
+					<th style="text-align: right">inline</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>insert</td>
+					<td>1e3</td>
+					<td style="text-align: right">154</td>
+					<td style="text-align: right">191</td>
+					<td style="text-align: right">109</td>
+			</tr>
+			<tr>
+					<td>insert</td>
+					<td>1e5</td>
+					<td style="text-align: right">391</td>
+					<td style="text-align: right">513</td>
+					<td style="text-align: right">185</td>
+			</tr>
+			<tr>
+					<td>insert</td>
+					<td>1e6</td>
+					<td style="text-align: right">568</td>
+					<td style="text-align: right">1059</td>
+					<td style="text-align: right">768</td>
+			</tr>
+			<tr>
+					<td>hit</td>
+					<td>1e5</td>
+					<td style="text-align: right">123</td>
+					<td style="text-align: right">102</td>
+					<td style="text-align: right">109</td>
+			</tr>
+			<tr>
+					<td>hit</td>
+					<td>1e6</td>
+					<td style="text-align: right">152</td>
+					<td style="text-align: right">216</td>
+					<td style="text-align: right">225</td>
+			</tr>
+			<tr>
+					<td>miss</td>
+					<td>1e6</td>
+					<td style="text-align: right">144</td>
+					<td style="text-align: right">116</td>
+					<td style="text-align: right">97</td>
+			</tr>
+			<tr>
+					<td>delete</td>
+					<td>1e6</td>
+					<td style="text-align: right">245</td>
+					<td style="text-align: right">396</td>
+					<td style="text-align: right">362</td>
+			</tr>
+			<tr>
+					<td>iterate</td>
+					<td>1e5</td>
+					<td style="text-align: right">249</td>
+					<td style="text-align: right">313</td>
+					<td style="text-align: right">199</td>
+			</tr>
+			<tr>
+					<td>wordcount</td>
+					<td>-</td>
+					<td style="text-align: right">112</td>
+					<td style="text-align: right">122</td>
+					<td style="text-align: right">104</td>
+			</tr>
+			<tr>
+					<td>bytes/key</td>
+					<td>1e6</td>
+					<td style="text-align: right">106</td>
+					<td style="text-align: right">110</td>
+					<td style="text-align: right">53</td>
+			</tr>
+	</tbody>
+</table>
+<p>The inline slots halve the memory of large hashes and make inserts into hashes
+up to 1e5 keys 2x faster, and misses of large hashes 33% faster. But hits and
+deletes of large hashes are slower than the old chained hashes, which already
+had move-to-front collision lists and a 90% fill rate (see
+<a href="cperl-hash-tables.html">cperl hash tables</a>): with perl&rsquo;s indirection through
+<code>SV</code>, <code>HE</code> and <code>HEK</code>, the control bytes are one more cache line, not one less.
+So both stay opt-in for now.</p>
+<h1 id="the-flat-symbol-table">The flat symbol table</h1>
+<p>The oldest wish (<a href="https://github.com/perl11/cperl/issues/127">#127</a>, 2016): get
+rid of the slow and huge hash of hashes for the symbol table. With
+<code>-Dusesymtabflat</code> all symbols live in one global SwissTable, <code>PL_symtab</code>, keyed
+by the full name <code>Pkg::name</code>. Stashes become virtual: they have no hash table of
+their own anymore, all keyed operations on <code>%Foo::</code> go to the flat table, and
+each stash only keeps the list of its own entries, so <code>keys %Foo::</code>, <code>each</code>, B
+and the mro walks work unchanged. A fully qualified name like
+<code>Foo::Bar::Baz::f</code> is found with one probe instead of one hash lookup per <code>::</code>
+level. Each key is hashed once with the configured <code>PERL_HASH</code>, combined with
+the hash of the package prefix.</p>
+<p>I also evaluated letting the glob names point into the flat table and making it
+a typed name table for method, stash, sub and mro names, to get rid of the
+shared <code>PL_strtab</code> entries. Rejected: <code>HEK</code>s store their keys inline, and the
+glob names already share their HEK with the stash entry, so the gain would only
+be 16-24 bytes per name, for a big change including B::C. <code>PL_strtab</code> stays.
+The work is on the <code>feature/gh127-gvflat</code> branch, the benchmarks are still to
+come.</p>
+<h1 id="more-language-features">More language features</h1>
+<ul>
+<li>Exact integer arithmetic with the compiler overflow builtins, now also on
+32-bit, fixing wrong results at the IV/UV limits (<a href="https://github.com/perl11/cperl/issues/2">#2</a>).</li>
+<li>cperl versions with the <code>c</code> suffix are parsed everywhere: <code>use v5.32.0c</code>,
+<code>package Foo 1.0c</code>, <code>use Foo 1.0c</code> (<a href="https://github.com/perl11/cperl/issues/211">#211</a>).</li>
+<li>Type checks of user classes on assignment under <code>use types</code>
+(<a href="https://github.com/perl11/cperl/issues/247">#247</a>).</li>
+<li>Static read-only copy-on-write strings, <code>SVppv_STATIC</code>, as in perl5 blead,
+needed by the compiler (<a href="https://github.com/perl11/cperl/issues/8">#8</a>).</li>
+</ul>
+<h1 id="security">Security</h1>
+<p>All perl5 security fixes since 5.32.0 were checked against cperl. 18 applied and
+are backported, among them CVE-2023-47038 (regcomp user-defined properties), the
+threads working directory race CVE-2025-40909, the Windows <code>cmd.exe</code> path
+CVE-2023-47039, pack size overflows, several regex and trie overflows, and fixes
+in Storable, Socket, Encode, Archive::Tar, CPAN::Meta::YAML, libnet and Pod::Text.
+The <code>tr///</code> heap overflow CVE-2024-56406 does not affect cperl: it was
+introduced in perl 5.33.1 by a change cperl never took.</p>
+<p>The bundled zlib is 1.4 (CVE-2018-25032), CPAN.pm (CVE-2023-31484) and
+HTTP::Tiny (CVE-2023-31486) now verify TLS certificates by default, and the
+jQuery in the Devel::NYTProf reports is updated.</p>
+<h1 id="bug-fixes">Bug fixes</h1>
+<p>All open bugs reported by other people were fixed, or documented where the fix
+belongs elsewhere. Among them:</p>
+<ul>
+<li>the <code>perl -d</code> debugger: &ldquo;Bizarre copy of CODE in block exit&rdquo;, XSLoader and
+DynaLoader returning freed values, signature subs breaking <code>shift</code> in main
+(<a href="https://github.com/perl11/cperl/issues/360">#360</a>);</li>
+<li>static perls and <code>perlcc --staticxs</code> work again
+(<a href="https://github.com/perl11/cperl/issues/423">#423</a>), B::C with threads and
+DEBUGGING (<a href="https://github.com/perl11/cperl/issues/172">#172</a>);</li>
+<li><code>getcwd</code> with paths longer than <code>PATH_MAX</code>
+(<a href="https://github.com/perl11/cperl/issues/270">#270</a>), case-insensitive
+filesystems and microperl (<a href="https://github.com/perl11/cperl/issues/424">#424</a>),
+<code>make install</code> man pages (<a href="https://github.com/perl11/cperl/issues/429">#429</a>),
+the <code>-Dextras</code> endless loop (<a href="https://github.com/perl11/cperl/issues/426">#426</a>);</li>
+<li><code>make install-base</code> and <code>install-nobase</code> for a debloated base installation
+(<a href="https://github.com/perl11/cperl/issues/328">#328</a>);</li>
+<li>the public headers are <code>-Wconversion</code> clean
+(<a href="https://github.com/perl11/cperl/issues/203">#203</a>).</li>
+</ul>
+<p>The Coro patches for cperl (SLF calls via <code>enterxssub</code>, and the 5.24+ cancel
+crash <a href="https://github.com/perl11/cperl/issues/365">#365</a>) are in
+<a href="https://github.com/rurban/distroprefs">rurban/distroprefs</a>, so <code>cpan Coro</code>
+just works if you installed my distroprefs.</p>
+<h1 id="ci">CI</h1>
+<p>Travis is gone. Every push is now tested with GitHub Actions on linux default,
+DEBUGGING, threads, quadmath, asan, the LLVM jit, the SwissTable variants,
+miniperl, macOS, and Windows MSVC and mingw64. The actions are locked by commit
+in a lockfile.</p>
+<h1 id="whats-next">What&rsquo;s next</h1>
+<ul>
+<li>a tracing jit with type-specialized ops, the only way to make the jit really faster;</li>
+<li>native <code>str</code>;</li>
+<li>the flat symbol table benchmarks, and maybe making it the default;</li>
+<li>ports of newer perl5 features: <code>builtin::</code>, stable booleans on top of
+<code>SVppv_STATIC</code>, <code>defer</code>/<code>finally</code>, <code>^^</code>, <code>for my ($k, $v)</code>, <code>0o</code> octals;</li>
+<li>and then the 5.32.0c release.</li>
+</ul>
+<p>Thanks again to Anthropic for the sponsoring, which made this possible.</p>
+
+        </div>
+
+        
+        
+        <div class="article-toc" style="display:none;">
+            <h3>Contents</h3>
+            <nav id="TableOfContents">
+  <ul>
+    <li><a href="#inlining-with-the-bitcode">Inlining with the bitcode</a></li>
+    <li><a href="#the-code-cache">The code cache</a></li>
+    <li><a href="#performance">Performance</a></li>
+  </ul>
+</nav>
+        </div>
+        
+        
+
+        
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.slim.min.js" integrity="sha256-/SIrNqv8h6QGKDuNoLGA4iret+kyesCkHGzVUUV0shc=" crossorigin="anonymous"></script>
+        <script>
+            (function() {
+                var $toc = $('#TableOfContents');
+                if ($toc.length > 0) {
+                    var $window = $(window);
+
+                    function onScroll(){
+                        var currentScroll = $window.scrollTop();
+                        var h = $('.article-entry h1, .article-entry h2, .article-entry h3, .article-entry h4, .article-entry h5, .article-entry h6');
+                        var id = "";
+                        h.each(function (i, e) {
+                            e = $(e);
+                            if (e.offset().top - 10 <= currentScroll) {
+                                id = e.attr('id');
+                            }
+                        });
+                        var active = $toc.find('a.active');
+                        if (active.length == 1 && active.eq(0).attr('href') == '#' + id) return true;
+
+                        active.each(function (i, e) {
+                            $(e).removeClass('active').siblings('ul').hide();
+                        });
+                        $toc.find('a[href="#' + id + '"]').parentsUntil('#TableOfContents').each(function (i, e) {
+                            $(e).children('a').addClass('active').siblings('ul').show();
+                        });
+                    }
+
+                    $window.on('scroll', onScroll);
+                    $(document).ready(function() {
+                        $toc.find('a').parent('li').find('ul').hide();
+                        onScroll();
+                        document.getElementsByClassName('article-toc')[0].style.display = '';
+                    });
+                }
+            })();
+        </script>
+        
+
+
+        
+        <footer class="article-footer">
+            <ul class="article-tag-list">
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/cperl">cperl
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/jit">jit
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/hash">hash
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/symtab">symtab
+                    </a>
+                </li>
+                
+            </ul>
+        </footer>
+        
+    </div>
+    
+<nav id="article-nav">
+    
+    
+    <a href="/blog/p2-pvip.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">p2 news: perl5 and perl6 on potion&nbsp;<span>&gt;</span></div>
+    </a>
+    
+</nav>
+
+
+</article>
+
+        
+    </section>
+    <footer id="footer">
+    <div class="outer">
+        <div id="footer-info" class="inner">
+            &copy; 2017 perl11&nbsp;
+            Powered by <a href="https://gohugo.io" target="_blank">Hugo</a> with theme <a href="https://github.com/carsonip/hugo-theme-minos">Minos</a>
+        </div>
+    </div>
+    
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/highlight.min.js" integrity="sha256-KbfTjB0WZ8vvXngdpJGY3Yp3xKk+tttbqClO11anCIU=" crossorigin="anonymous"></script>
+    <script>hljs.initHighlightingOnLoad();</script>
+
+    
+    <script>
+        document.getElementById('main-nav-toggle').addEventListener('click', function () {
+            var header = document.getElementById('header');
+            if (header.classList.contains('mobile-on')) {
+                header.classList.remove('mobile-on');
+            } else {
+                header.classList.add('mobile-on');
+            }
+        });
+    </script>
+</footer>
+
+</div>
+</body>
+</html>
