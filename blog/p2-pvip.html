@@ -34,7 +34,7 @@
     <meta name="keywords" content="">
     <meta name="author" content="">
 
-    <meta name="generator" content="Hugo 0.165.0">
+    <meta name="generator" content="Hugo 0.172.2">
 </head>
 
 
@@ -71,7 +71,7 @@
         
         <div class="article-meta">
             <a href="/blog/p2-pvip.html" class="article-date">
-                <time datetime='2026-12-15T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-15</time>
+                <time datetime='2026-12-16T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-16</time>
             </a>
             
             
@@ -98,7 +98,7 @@ and <code>.p6</code>/<code>.raku</code> files. Tokuhiro Matsuno (<a href="https:
 wrote <a href="https://github.com/tokuhirom/pvip">pvip</a> in 2013, a perl6 parser in C
 based on the same PEG parser generator, greg, which p2 uses for its own grammars.
 On March 19, 2026 p2 imported its grammar as <code>syn/syntax-p6.y</code> (&ldquo;was pvip.y from
-<a href="https://github.com/tokuhirom/pvip%22)">https://github.com/tokuhirom/pvip&quot;)</a>, via Claude Fable together with a new translator,
+<a href="https://github.com/tokuhirom/pvip%22">https://github.com/tokuhirom/pvip"</a>), via Claude Fable together with a new translator,
 <code>syn/pvip_to_pn.c</code>, which maps the pvip <code>PVIPNode</code> tree to potion&rsquo;s <code>PNSource</code>
 AST. The rest of the pipeline is unchanged: the same compiler <code>core/compile.c</code>
 emits the same register bytecode, which then runs in the bytecode VM or the JIT.</p>
@@ -524,6 +524,108 @@ say &quot;CAFE&quot; =~ /cafe/i; #=&gt; 1
 XID_Start/XID_Continue ranges (generated from libu8ident), and p5 and p6 warn
 about mixed scripts and confusables per the TR39 security profile, as in cperl.
 The warnings name the source file and line. There is no NFC normalization yet.</p>
+<h1 id="sql">SQL</h1>
+<p>There is a third syntax now besides perl5 and perl6: SQL. <code>p2 --sql</code>,
+<code>potion --sql</code> or any <code>.sql</code> script runs SQL statements the way the
+<code>sqlite3</code> shell does: the same <code>a|b</code> list output, NULL as an empty field,
+the same error messages (<code>Parse error near line 3: no such table: t</code> with
+its <code>^--- error here</code> marker), the script goes on after an error and exits
+with 1 at the end. The shell commands <code>.open FILE</code> and <code>.backend btree|sqlite</code>
+work.</p>
+<pre><code>$ p2 --sql -e &quot;create table t(a); insert into t values (1),(2); select sum(a) from t;&quot;
+3
+</code></pre>
+<p>SQL can also be embedded in perl5 code. <code>use sql { .. }</code> is a closure that
+runs the statements when it is called; as a statement it runs at once. The
+parameters of a statement are the perl variables of that name, wherever they
+are: a lexical (<code>my</code>), an upvalue of a closure or a global (<code>our</code>, <code>$Pkg::x</code>).
+They are resolved by the compiler, like any other variable, and bound as SQL
+parameters, so there is no quoting and no SQL injection. A query returns an
+iterator, any other statement the number of changed rows:</p>
+<pre><code>use sql { CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n REAL); };
+for my $name (qw(ann bob cy)) {
+  my $n = length($name) * 1.5;
+  use sql { INSERT INTO t (name, n) VALUES ($name, $n); };
+}
+my $min = 2;
+my $q = use sql { SELECT id, name FROM t WHERE id &gt;= $min ORDER BY id };
+my $it = $q-&gt;();
+while (my $row = $it-&gt;next) { print join(&quot;|&quot;, @$row), &quot;\n&quot; }   # 2|bob, 3|cy
+my $again = $q-&gt;();
+my @rows = $again-&gt;all;         # the rows as array refs
+my $up = use sql { UPDATE t SET n = n * 2 WHERE name &lt;&gt; 'ann' };
+my $changed = $up-&gt;();          # 2
+</code></pre>
+<p><code>:x</code> and <code>@x</code> parameters name the variable <code>x</code> too, errors die with the
+sqlite message (<code>SQL error: no such table: t</code>), so <code>eval { }</code> catches them.</p>
+<p>The statements run with sqlite3 when p2 is built with it. Without it, or with
+<code>--sql-backend=btree</code>, they run with p2&rsquo;s own engine, <code>syn/sqlbt.c</code>: a SQL
+parser and executor over disk B+trees. A database <code>NAME.db</code> is two files:
+<code>NAME.db</code> is an append-only log of the catalog and the rows, <code>NAME.idx</code> holds
+the B+trees in 4 KiB pages, one per table keyed by the rowid and one per index
+keyed by (value, rowid). A missing or stale index file is rebuilt from the log.
+The SQL is a useful subset: CREATE/DROP TABLE and INDEX (UNIQUE too), INSERT,
+UPDATE, DELETE, SELECT with WHERE, GROUP BY, HAVING, DISTINCT, ORDER BY,
+LIMIT/OFFSET, the usual operators and functions, the aggregates, DEFAULT,
+sqlite&rsquo;s type affinity and comparison rules and its number formatting. A
+WHERE on the rowid or an indexed column is a B-tree range, anything else a
+scan. No joins, subqueries, triggers, views or transactions yet. The test
+scripts have one expected output for both engines, recorded from the sqlite3
+shell.</p>
+<p>A first benchmark, 20000 single-row INSERTs into a file database with a
+secondary index, then 5000 point queries by rowid, 5000 by the index, 500
+range queries of 500 rows, 20 full scans with GROUP BY, and 5000 single-row
+UPDATEs, each run as a script by <code>p2 --sql</code> (CPU seconds, best of 3, sqlite
+with <code>synchronous=OFF</code> and <code>journal_mode=OFF</code>, as the B-tree engine does not
+sync either):</p>
+<table>
+	<thead>
+			<tr>
+					<th>phase</th>
+					<th style="text-align: right">sqlite 3.54</th>
+					<th style="text-align: right">p2 btree</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>insert</td>
+					<td style="text-align: right">1.669</td>
+					<td style="text-align: right">0.962</td>
+			</tr>
+			<tr>
+					<td>point</td>
+					<td style="text-align: right">0.217</td>
+					<td style="text-align: right">0.124</td>
+			</tr>
+			<tr>
+					<td>index</td>
+					<td style="text-align: right">0.244</td>
+					<td style="text-align: right">0.132</td>
+			</tr>
+			<tr>
+					<td>range</td>
+					<td style="text-align: right">0.071</td>
+					<td style="text-align: right">0.138</td>
+			</tr>
+			<tr>
+					<td>scan</td>
+					<td style="text-align: right">0.102</td>
+					<td style="text-align: right">0.242</td>
+			</tr>
+			<tr>
+					<td>update</td>
+					<td style="text-align: right">0.343</td>
+					<td style="text-align: right">0.202</td>
+			</tr>
+	</tbody>
+</table>
+<p>The B-tree engine wins on the many small statements, where sqlite pays for
+its far more general prepare and its pager, and loses on scans and ranges,
+where it copies every row out of its log while sqlite reads its pages in
+place. In memory both are about the same, except for the full scans (0.08s
+against 0.61s). The files are bigger: 0.96 MB log plus 3.0 MB index against
+sqlite&rsquo;s 0.87 MB, as the index trees keep fixed size keys and leave the split
+pages half full.</p>
 <h1 id="the-debugger-and-the-repl">The debugger and the REPL</h1>
 <p><code>p2 -d</code> starts an interactive loop which evaluates perl5 code with readline
 (GH #25), <code>potion</code> without arguments one for potion code. In the <code>p2 -d</code> loop
@@ -589,6 +691,8 @@ exceptions, the perl6 regex syntax in grammars and <code>s///</code>,</li>
 <li>the ivar inline cache on ARM64, open ends of <code>--compile=c</code> (tailcalls,
 continuations),</li>
 <li>OS threads, and the type checker and optimizer.</li>
+<li>SQL: joins and subqueries in the B-tree engine, transactions, more of the
+sqlite3 shell commands, SQL from potion code.</li>
 </ul>
 
         </div>
