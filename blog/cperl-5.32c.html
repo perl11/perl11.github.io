@@ -71,7 +71,7 @@
         
         <div class="article-meta">
             <a href="/blog/cperl-5.32c.html" class="article-date">
-                <time datetime='2026-12-15T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-15</time>
+                <time datetime='2026-12-16T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-16</time>
             </a>
             
             
@@ -482,8 +482,112 @@ a typed name table for method, stash, sub and mro names, to get rid of the
 shared <code>PL_strtab</code> entries. Rejected: <code>HEK</code>s store their keys inline, and the
 glob names already share their HEK with the stash entry, so the gain would only
 be 16-24 bytes per name, for a big change including B::C. <code>PL_strtab</code> stays.
-The work is on the <code>feature/gh127-gvflat</code> branch, the benchmarks are still to
-come.</p>
+It is merged, but off by default.</p>
+<p>The benchmark (<code>Porting/bench-symtab.pl</code>, optimized <code>-O2</code> builds, CPU time per
+operation, median of 15 runs):</p>
+<table>
+	<thead>
+			<tr>
+					<th>case</th>
+					<th style="text-align: right">default ns/op</th>
+					<th style="text-align: right">flat ns/op</th>
+					<th style="text-align: right">change</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>Foo::Bar::Baz::f()</code>, resolved at compile-time</td>
+					<td style="text-align: right">48.5</td>
+					<td style="text-align: right">49.3</td>
+					<td style="text-align: right">+2%</td>
+			</tr>
+			<tr>
+					<td><code>$A::B::C::D::x</code>, resolved at compile-time</td>
+					<td style="text-align: right">24.0</td>
+					<td style="text-align: right">23.9</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td><code>&amp;{&quot;Foo::Bar::Baz::f&quot;}()</code></td>
+					<td style="text-align: right">270.1</td>
+					<td style="text-align: right">209.0</td>
+					<td style="text-align: right">-23%</td>
+			</tr>
+			<tr>
+					<td><code>${&quot;A::B::C::D::x&quot;}</code></td>
+					<td style="text-align: right">204.0</td>
+					<td style="text-align: right">117.5</td>
+					<td style="text-align: right">-42%</td>
+			</tr>
+			<tr>
+					<td><code>${&quot;Foo::x&quot;}</code></td>
+					<td style="text-align: right">120.1</td>
+					<td style="text-align: right">103.6</td>
+					<td style="text-align: right">-14%</td>
+			</tr>
+			<tr>
+					<td><code>$Foo::Bar::Baz::{f}</code>, a stash entry</td>
+					<td style="text-align: right">65.8</td>
+					<td style="text-align: right">80.8</td>
+					<td style="text-align: right">+23%</td>
+			</tr>
+			<tr>
+					<td><code>-&gt;can(&quot;f&quot;)</code></td>
+					<td style="text-align: right">375.6</td>
+					<td style="text-align: right">409.0</td>
+					<td style="text-align: right">+9%</td>
+			</tr>
+			<tr>
+					<td>a method inherited over 3 levels</td>
+					<td style="text-align: right">113.7</td>
+					<td style="text-align: right">155.4</td>
+					<td style="text-align: right">+37%</td>
+			</tr>
+			<tr>
+					<td>export, <code>*{&quot;Imp::f&quot;} = \&amp;{&quot;Exp::f&quot;}</code></td>
+					<td style="text-align: right">761.4</td>
+					<td style="text-align: right">995.8</td>
+					<td style="text-align: right">+31%</td>
+			</tr>
+			<tr>
+					<td>compile, <code>eval</code> of a call and a variable</td>
+					<td style="text-align: right">7262</td>
+					<td style="text-align: right">6966</td>
+					<td style="text-align: right">-4%</td>
+			</tr>
+			<tr>
+					<td><code>keys %Many::</code>, per symbol</td>
+					<td style="text-align: right">74.2</td>
+					<td style="text-align: right">57.7</td>
+					<td style="text-align: right">-22%</td>
+			</tr>
+			<tr>
+					<td>memory per symbol</td>
+					<td style="text-align: right">304 B</td>
+					<td style="text-align: right">327 B</td>
+					<td style="text-align: right">+8%</td>
+			</tr>
+			<tr>
+					<td><code>-MPOSIX -MData::Dumper -MStorable -e1</code></td>
+					<td style="text-align: right">20.76 ms</td>
+					<td style="text-align: right">20.16 ms</td>
+					<td style="text-align: right">-3%</td>
+			</tr>
+			<tr>
+					<td><code>perl -e1</code></td>
+					<td style="text-align: right">2.36 ms</td>
+					<td style="text-align: right">2.45 ms</td>
+					<td style="text-align: right">+4%</td>
+			</tr>
+	</tbody>
+</table>
+<p>Symbolic references get much faster, the deeper the package the more, and so
+do walks over a stash. Names resolved at compile-time are unaffected. But every
+single-key lookup in a stash, as for <code>can</code>, inherited methods and the imports
+of Exporter, now probes one big table instead of a small per-package hash,
+which is slower, and each symbol needs 8% more memory. Method calls and imports
+are much more common than symbolic references, so the flat symbol table stays
+off by default.</p>
 <h1 id="more-language-features">More language features</h1>
 <ul>
 <li>Exact integer arithmetic with the compiler overflow builtins, now also on
@@ -539,7 +643,7 @@ in a lockfile.</p>
 <ul>
 <li>a tracing jit with type-specialized ops, the only way to make the jit really faster;</li>
 <li>native <code>str</code>;</li>
-<li>the flat symbol table benchmarks, and maybe making it the default;</li>
+<li>a faster single-key lookup in the flat symbol table, to make it the default;</li>
 <li>ports of newer perl5 features: <code>builtin::</code>, stable booleans on top of
 <code>SVppv_STATIC</code>, <code>defer</code>/<code>finally</code>, <code>^^</code>, <code>for my ($k, $v)</code>, <code>0o</code> octals;</li>
 <li>and then the 5.32.0c release.</li>
