@@ -303,6 +303,135 @@ inlined call is guarded by the new <code>cvcheck</code> op, which checks that th
 holds the inlined sub, and otherwise does the original call, e.g. after Memoize,
 a redefinition or <code>local *name</code>. <code>no inline;</code> disables it lexically, <code>-Dk</code> shows
 the decisions.</p>
+<p>The op cloner is also used by the new <strong>loop unroller</strong>. Small <code>foreach</code> loops
+over constant ranges or lists, up to 8 iterations and 200 ops, are unrolled into
+straight-line copies of the body. When the loop variable is only read, it
+becomes a constant in each copy; otherwise each copy aliases its element. Each
+copy keeps fresh <code>my</code> variables and undoes <code>local</code> per iteration. Loops with
+<code>next</code>, <code>last</code>, <code>redo</code>, <code>goto</code>, labels, <code>continue</code> blocks, <code>eval</code>, closures,
+<code>state</code> vars, sort blocks, regexes, <code>tr</code> or <code>split</code> are not unrolled, and
+neither are range loops over <code>$_</code> or a modified loop variable, which got slower
+when unrolled, as every copy needs a fresh value where the loop reuses one. The
+original loop stays in the tree, never executed, so B::Deparse still prints it.
+<code>no unroll;</code> disables it lexically, <code>-Dk</code> shows the decisions. A sub called from
+an unrolled body can no longer leave the loop with <code>last</code> or <code>next</code>.</p>
+<p>CPU time against <code>no unroll</code>, on an optimized build:</p>
+<table>
+	<thead>
+			<tr>
+					<th>loop</th>
+					<th style="text-align: right">change</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>2 iterations, <code>$s += $i</code></td>
+					<td style="text-align: right">−60%</td>
+			</tr>
+			<tr>
+					<td>4 iterations, <code>$s += $a[$i]</code></td>
+					<td style="text-align: right">−57%</td>
+			</tr>
+			<tr>
+					<td>8 iterations, sum</td>
+					<td style="text-align: right">−50%</td>
+			</tr>
+			<tr>
+					<td>3 iterations, 2 statements</td>
+					<td style="text-align: right">−48%</td>
+			</tr>
+			<tr>
+					<td><code>qw</code> list, <code>$h{$x}++</code></td>
+					<td style="text-align: right">−47%</td>
+			</tr>
+			<tr>
+					<td><code>my $t</code> in the body</td>
+					<td style="text-align: right">−23%</td>
+			</tr>
+			<tr>
+					<td><code>qw</code> list, aliased <code>my $x</code></td>
+					<td style="text-align: right">−6%</td>
+			</tr>
+			<tr>
+					<td><code>$_</code> over a constant list</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+	</tbody>
+</table>
+<p>The <strong>contiguous op layout</strong>, <code>-Duseoplinear</code>, copies the ops of each sub,
+format and the main program after compilation into one new slab, in execution
+order: the main path first, then the branches and code blocks, and the never
+executed ops last. The op structs and all pointers stay, so the pp functions, B,
+B::C, the jit and XS modules are unchanged; every link is relocated, and a
+verifier (<code>-Dk</code>) checks that nothing still points to an old op.
+<code>PERL_OP_LINEAR=0</code> turns it off at run time. Same binary with and without, median
+of 11 runs, from the hardware counters:</p>
+<table>
+	<thead>
+			<tr>
+					<th>case</th>
+					<th style="text-align: right">instructions</th>
+					<th style="text-align: right">cycles</th>
+					<th style="text-align: right">L1d misses</th>
+					<th style="text-align: right">dTLB misses</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>loop, 3M iterations</td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">+9%</td>
+					<td style="text-align: right">~</td>
+			</tr>
+			<tr>
+					<td>sub calls, fib(24)</td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">+0.3%</td>
+					<td style="text-align: right">−20%</td>
+					<td style="text-align: right">~</td>
+			</tr>
+			<tr>
+					<td>method calls</td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">−1%</td>
+					<td style="text-align: right">~</td>
+			</tr>
+			<tr>
+					<td>regex, <code>s///</code>, <code>tr</code></td>
+					<td style="text-align: right">0%</td>
+					<td style="text-align: right">−0.2%</td>
+					<td style="text-align: right">−1%</td>
+					<td style="text-align: right">~</td>
+			</tr>
+			<tr>
+					<td>Pod::Text of perlfunc.pod</td>
+					<td style="text-align: right">+0.9%</td>
+					<td style="text-align: right">−1.5%</td>
+					<td style="text-align: right">−10%</td>
+					<td style="text-align: right">−9%</td>
+			</tr>
+			<tr>
+					<td><code>perl -e1</code></td>
+					<td style="text-align: right">+0.3%</td>
+					<td style="text-align: right">+1%</td>
+					<td style="text-align: right">+1%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td><code>perl -c</code> of mktables</td>
+					<td style="text-align: right">+13%</td>
+					<td style="text-align: right">+10%</td>
+					<td style="text-align: right">+14%</td>
+					<td style="text-align: right">+2%</td>
+			</tr>
+	</tbody>
+</table>
+<p>Larger programs get noticeably fewer data cache and TLB misses, but this does
+not show up in the cycles on a Zen+, and compiling costs 10-13% more. So it is
+off by default. It found an old core bug: a lone <code>:prototype(...)</code> attribute was
+freed during sub creation, and then used by the parser.</p>
 <p>Many old bugs of subs and signatures are fixed:</p>
 <ul>
 <li><code>goto &amp;sub</code> into or between subs with signatures leaked the call depth, so
