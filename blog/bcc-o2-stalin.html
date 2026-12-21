@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>B::CC -O2: type inference and native arrays, Stalin style // perl11 blog</title>
+
+    <meta charset="utf-8">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="author" content="perl11">
+    
+    
+
+        <meta property="og:title" content="B::CC -O2: type inference and native arrays, Stalin style" />
+    <meta property="og:description" content="" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en" />
+    <meta property="og:url" content="https://perl11.github.io/blog/bcc-o2-stalin.html" />
+    
+
+    <link rel="shortcut icon" href="/favicon.ico">
+
+    <link href="https://perl11.github.io/blog/webfonts/ptserif/main.css" rel='stylesheet' type='text/css'>
+    <link href="https://perl11.github.io/blog/webfonts/source-code-pro/main.css" rel="stylesheet" type="text/css">
+
+    <link rel="stylesheet" href="https://perl11.github.io/blog/css/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/styles/tomorrow.min.css" crossorigin="anonymous" />
+    <link href="http://gmpg.org/xfn/11" rel="profile">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="">
+
+    <meta name="generator" content="Hugo 0.172.2">
+</head>
+
+
+<body>
+<div id="container">
+    <header id="header">
+    <div id="header-outer" class="outer">
+        <div id="header-inner" class="inner">
+            <a id="main-nav-toggle" class="nav-icon" href="javascript:;"></a>
+            <a id="logo" class="logo-text" href="https://perl11.github.io/blog/index.html">perl11 blog</a>
+            <nav id="main-nav">
+                <a class="main-nav-link" href="https://perl11.github.io/">perl11.github.io</a>
+                <a class="main-nav-link" href="https://perl11.github.io/cperl/STATUS.html">cperl</a>
+                <a class="main-nav-link" href="https://www.rperl.org/">rperl</a>
+                <a class="main-nav-link" href="https://github.com/perl11/cperl/">cperl@github</a>
+                <a class="main-nav-link" href="https://docs.perl6.org/">perl6 docs</a>
+                
+            </nav>
+            <nav id="sub-nav">
+                <div id="search-form-wrap">
+                </div>
+            </nav>
+        </div>
+    </div>
+</header>
+
+    <section id="main" class="outer">
+        <article class="article article-type-post" itemscope itemprop="blogPost">
+    <div class="article-inner">
+        
+        <header class="article-header">
+            <h1 class="article-title" itemprop="name">B::CC -O2: type inference and native arrays, Stalin style</h1>
+        </header>
+        
+        <div class="article-meta">
+            <a href="/blog/bcc-o2-stalin.html" class="article-date">
+                <time datetime='2026-12-21T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-21</time>
+            </a>
+            
+            
+            
+        </div>
+        <div class="article-entry" itemprop="articleBody">
+            <h1 id="introduction">Introduction</h1>
+<p><a href="https://github.com/rurban/perl-compiler">B::CC</a> is the optimizing backend of
+perlcc. It compiles each perl sub into one C function, keeps the perl stack
+at compile-time when it can, and compiles typed lexicals, <code>my int $i</code> and
+<code>my num $d</code>, to C variables, so that their arithmetic is done in C without
+any SV. The problem was always the types. Nobody writes <code>my num $dx</code> in perl,
+and the old <code>$dx_d</code> naming hack was even worse.</p>
+<p>So it came handy when Felix announced he fixed
+<a href="https://codeberg.org/Bunny351/stalin">Stalin</a> recently, Jeffrey Mark
+Siskind&rsquo;s legendary whole-program optimizing Scheme compiler. Scheme
+has the same problem as perl: every value is boxed, every operation
+checks the types at run-time. Stalin removes most of the boxes and
+checks with one whole-program analysis. This uses the same trick as I
+proposed to Pony some time ago, to carry all possible types for every
+type, in two passes, and when it converges to a single type, infer
+that. Also for arrays, when every element of the array converge to a
+single type, in all getters and setters.</p>
+<p>B::CC -O2 now has this analysis, <code>-ftype-infer</code>, as flow analysis on the perl
+optree, and with it <em>native arrays</em>: lexical arrays of numbers, which are
+compiled to plain C arrays of doubles. nbody got 3.3x faster than with the
+previous B::CC -O2, and 6.5-9.8x faster than perl.</p>
+<h1 id="stalins-flow-analysis">Stalin&rsquo;s flow analysis</h1>
+<p>Stalin&rsquo;s central pass is a whole-program, flow-insensitive <em>type-set</em>
+analysis (0CFA-style). Every expression and every variable gets a set of
+abstract types. The sets only grow, by a few monotone &ldquo;assert&rdquo; procedures:
+<code>assert-member!</code> adds a type to a set, <code>assert-subset!</code> adds all types of one
+set to another. When a set changes, the dependent expressions are pushed to
+a worklist: the parent of an expression, or all references of a variable.
+The analysis runs the inference rule of each expression from the worklist,
+until no set changes anymore. It terminates, because the sets only grow and
+the universe of types is finite.</p>
+<p>The type sets are red-black trees of types, keyed by the type index. After
+the fixpoint, a variable whose set has only one type gets the C type of
+this type, a flonum a <code>double</code>. And a vector gets a C array of the C type
+of its element type set, <code>{unsigned length; double element[1];}</code> for a
+vector of flonums.</p>
+<h1 id="the-type-sets-in-bcc">The type sets in B::CC</h1>
+<p>B::CC does the same per sub, on the optree. The types are <code>undef</code>, <code>bool</code>,
+<code>int</code>, <code>num</code>, <code>str</code> and <code>any</code>, and one reference type per allocating op
+(<code>aref@op</code>, <code>href@op</code>, &hellip;). Each op and each lexical gets a type set,
+<code>B::CC::TypeSet</code>.</p>
+<p>Stalin&rsquo;s red-black trees are not needed here. Its universe of types is
+large: every lambda, closure and allocation site is a type, and its sets
+of procedures and structures can be big. In B::CC almost every set has 1
+to 3 of the 6 fixed types. So a type set is a bitset of the type indices,
+a <code>vec()</code> string: <code>has</code> and <code>insert</code> are a single <code>vec</code>, and the members
+come out in ascending order, so the generated C is deterministic. In a
+micro-benchmark of the set operations it was 1.6x faster than a first
+version with left-leaning red-black trees, with a fifth of the code.</p>
+<p>The rules are simple:</p>
+<ul>
+<li>a constant has the type of its value</li>
+<li>a lexical gets the types of all values assigned to it, by <code>sassign</code>,
+<code>padsv_store</code>, as target of an op (<code>$x = $a + $b</code>), by an assignment op
+(<code>$x += 1</code>), by <code>++</code> and <code>--</code></li>
+<li><code>+ - * /</code> result in <code>num</code>, as B::CC does them in C doubles, the integer ops
+and <code>%</code> in <code>int</code>, the comparisons in <code>bool</code>, <code>and</code>/<code>or</code>/<code>?:</code> in the types of
+their branches</li>
+<li>the result of every other op is <code>any</code></li>
+</ul>
+<p>And then the most important rule: <code>any</code> is also the type of every lexical
+which may be changed behind the back of the compiled function. As lvalue of
+any other op: a sub argument (<code>$_[0]</code> aliases it), a reference (<code>\$x</code>), <code>tie</code>,
+a list assignment, a loop variable, <code>=~</code> with its <code>pos</code> magic. Captured by a
+closure, a named sub, a format or a sort block. In a sub with a string eval.
+So tied and magical data is never typed, the analysis has to prove that no
+magic can be attached.</p>
+<p>A lexical with only <code>{int}</code> is compiled as <code>int</code>, with <code>{int,num}</code> as <code>num</code>.
+<code>-Dy</code> shows the type sets in the generated C:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	<span style="color:#75715e">/* flow type $e: {num} =&gt; num */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* flow type $dx: {num} =&gt; num */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* flow type $distance: {int,num} =&gt; num */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* flow type $dt: {any} */</span>
+</span></span></code></pre></div><p><code>$dt</code> is a sub argument, <code>my $dt = $_[0];</code>. Sub calls are not followed yet,
+their arguments and results are <code>any</code>.</p>
+<h2 id="my-x-is-not-undef"><code>my $x;</code> is not undef</h2>
+<p>The first version typed only half of nbody. Its temporaries are declared as</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#66d9ef">my</span> ($dx, $dy, $dz, $distance);
+</span></span></code></pre></div><p>so every type set got <code>undef</code>, <code>{undef,num}</code>, and stayed boxed. Stalin&rsquo;s
+analysis is flow-insensitive, but this case needs only a tiny bit of flow:
+the <code>undef</code> of a declaration is never read, if the next statement of the
+same sequence which accesses the lexical only assigns to it, from a value
+which does not depend on it. Every path to a later use passes this
+assignment: a loop runs the declaration again, <code>next</code>, <code>last</code>, <code>redo</code>,
+<code>return</code> and <code>die</code> leave the scope. Only <code>goto</code> could jump over the
+assignment, so a sub with a <code>goto</code> keeps the <code>undef</code>.</p>
+<h1 id="native-arrays">Native arrays</h1>
+<p>Stalin unboxes the vectors with a single element type. nbody, the
+<a href="https://benchmarksgame-team.pages.debian.net/benchmarksgame/description/nbody.html">n-body benchmark</a>,
+keeps the planets in seven lexical arrays of numbers, filled in a BEGIN
+block:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#66d9ef">my</span> (@xs, @ys, @zs, @vxs, @vys, @vzs, @mass, $last);
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">BEGIN</span> {
+</span></span><span style="display:flex;"><span>  @xs <span style="color:#f92672">=</span> (<span style="color:#ae81ff">0</span>, <span style="color:#ae81ff">4.84143144246472090e+00</span>, <span style="color:#f92672">...</span>);
+</span></span><span style="display:flex;"><span>  <span style="color:#f92672">...</span>
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>and its unrolled loops access them only with constant indices:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span>      $dx <span style="color:#f92672">=</span> $xs[<span style="color:#ae81ff">0</span>] <span style="color:#f92672">-</span> $xs[<span style="color:#ae81ff">1</span>];
+</span></span><span style="display:flex;"><span>      <span style="color:#f92672">...</span>
+</span></span><span style="display:flex;"><span>      $vxs[<span style="color:#ae81ff">0</span>] <span style="color:#f92672">-=</span> $dx <span style="color:#f92672">*</span> $mm2;
+</span></span></code></pre></div><p>Each <code>$xs[0]</code> was a call to <code>pp_aelemfast_lex</code>, which pushes the element SV,
+and each store a <code>sv_setnv</code>. And every pp call forces B::CC to write all its
+C variables back to their SVs, and to reload them afterwards.</p>
+<p>A lexical array can be a C array, if <em>all</em> accesses to it are known. This
+can only be proven for the whole program, so this is the first whole-program
+analysis in B::CC, as in Stalin:</p>
+<ol>
+<li>All functions which may run: main, the subs of all packages, INIT and END
+blocks, the closures and lexical subs in their pads, and the outer subs.
+With the string evals which defined nbody&rsquo;s subs, finished, and the BEGIN
+block, which do not run anymore.</li>
+<li>The candidates: lexical arrays which hold only numbers at compile-time,
+without magic, whose refcount is the number of these pads. So nobody else
+holds a <code>\@xs</code>. The captured lexicals of a closure prototype are resolved
+through its outer subs, its pad has no value for them before it is
+cloned.</li>
+<li>All their uses: the declaration, and elements with a constant index
+within the array: read, assigned to, or changed by a numeric assignment
+op. Not <code>$#xs</code>, not <code>$xs[$i]</code>, not a slice, not a sub argument, not a
+reference, not a string eval in this or an inner sub.</li>
+<li>The element types: one type set per array, shared by all functions. A
+load has its types, a store adds the types of the value. The functions
+are inferred until no element type set changes anymore.</li>
+</ol>
+<p>An array whose elements stay <code>{int,num}</code> becomes a static C array:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#66d9ef">static</span> NV native1[<span style="color:#ae81ff">5</span>] <span style="color:#f92672">=</span> { <span style="color:#ae81ff">0</span>, <span style="color:#ae81ff">4.8414314424647209</span>, <span style="color:#ae81ff">8.3433667182445799</span>, <span style="color:#ae81ff">12.894369562139131</span>, <span style="color:#ae81ff">15.379697114850917</span> };
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">static</span> NV native7[<span style="color:#ae81ff">5</span>] <span style="color:#f92672">=</span> { <span style="color:#ae81ff">39.478417604357432</span>, <span style="color:#ae81ff">0.037693674870389493</span>, ... };
+</span></span></code></pre></div><p><code>-Dy</code> says why an array is not native:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	<span style="color:#75715e">/* native array @xs: {int,num} =&gt; NV[5] */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* native array @arg: {int,num} (multideref) */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* native array @len: {int,num} (padav) */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* native array @clo: {int,num,str} */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#75715e">/* native array @ref: {int,num} (lvalue in srefgen) */</span>
+</span></span></code></pre></div><h1 id="the-generated-c">The generated C</h1>
+<p>This is nbody&rsquo;s inner loop now, the code for one pair of planets in
+<code>advance</code>. No SV, no pp call, no perl stack:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> native1[<span style="color:#ae81ff">1</span>];
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> native1[<span style="color:#ae81ff">0</span>];	<span style="color:#75715e">/* subtract */</span>
+</span></span><span style="display:flex;"><span>	d5_dx <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">-</span> rnv0;
+</span></span><span style="display:flex;"><span>	...
+</span></span><span style="display:flex;"><span>	d20_tmp <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">+</span> rnv0;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> d20_tmp;	<span style="color:#75715e">/* sqrt */</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#66d9ef">if</span> (lnv0 <span style="color:#f92672">&lt;</span> <span style="color:#ae81ff">0.0</span>) <span style="color:#a6e22e">DIE</span>(aTHX_ <span style="color:#e6db74">&#34;Can&#39;t take %s of %&#34;</span> NVgf, <span style="color:#e6db74">&#34;sqrt&#34;</span>, lnv0);
+</span></span><span style="display:flex;"><span>	d8_distance <span style="color:#f92672">=</span> <span style="color:#a6e22e">Perl_sqrt</span>(lnv0);
+</span></span><span style="display:flex;"><span>	...
+</span></span><span style="display:flex;"><span>	d23_tmp <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">*</span> rnv0;
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> d23_tmp;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> d1_dt;	<span style="color:#75715e">/* divide */</span>
+</span></span><span style="display:flex;"><span>	d9_mag <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">/</span> rnv0;
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> d9_mag;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> native7[<span style="color:#ae81ff">0</span>];	<span style="color:#75715e">/* multiply */</span>
+</span></span><span style="display:flex;"><span>	d2_mm <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">*</span> rnv0;
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> d9_mag;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> native7[<span style="color:#ae81ff">1</span>];	<span style="color:#75715e">/* multiply */</span>
+</span></span><span style="display:flex;"><span>	d3_mm2 <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">*</span> rnv0;
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> d3_mm2;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> d5_dx;	<span style="color:#75715e">/* multiply */</span>
+</span></span><span style="display:flex;"><span>	d29_tmp <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">*</span> rnv0;
+</span></span><span style="display:flex;"><span>	native4[<span style="color:#ae81ff">0</span>] <span style="color:#f92672">=</span> (NV)(native4[<span style="color:#ae81ff">0</span>] <span style="color:#f92672">-</span> d29_tmp);
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> d2_mm;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> d5_dx;	<span style="color:#75715e">/* multiply */</span>
+</span></span><span style="display:flex;"><span>	d31_tmp <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">*</span> rnv0;
+</span></span><span style="display:flex;"><span>	native4[<span style="color:#ae81ff">1</span>] <span style="color:#f92672">=</span> (NV)(native4[<span style="color:#ae81ff">1</span>] <span style="color:#f92672">+</span> d31_tmp);
+</span></span></code></pre></div><p><code>sqrt</code> is inlined too, if its argument is a C number, which cannot be an
+object with overloading. Before, this was:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	PL_op <span style="color:#f92672">=</span> <span style="color:#f92672">&amp;</span>op_list[<span style="color:#ae81ff">221</span>];
+</span></span><span style="display:flex;"><span>	PUTBACK; PL_op <span style="color:#f92672">=</span> <span style="color:#a6e22e">Perl_pp_aelemfast_lex</span>(aTHX); SPAGAIN;
+</span></span><span style="display:flex;"><span>	PUTBACK; PL_op <span style="color:#f92672">=</span> <span style="color:#a6e22e">Perl_pp_aelemfast_lex</span>(aTHX); SPAGAIN;
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#f92672">=</span> POPn;
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#f92672">=</span> POPn;	<span style="color:#75715e">/* subtract */</span>
+</span></span><span style="display:flex;"><span>	d5_dx <span style="color:#f92672">=</span> lnv0 <span style="color:#f92672">-</span> rnv0;
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv</span>(PL_curpad[<span style="color:#ae81ff">5</span>], d5_dx);
+</span></span><span style="display:flex;"><span>	...
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv_mg</span>(PL_curpad[<span style="color:#ae81ff">16</span>], d16_tmp);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv_mg</span>(PL_curpad[<span style="color:#ae81ff">17</span>], d17_tmp);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv_mg</span>(PL_curpad[<span style="color:#ae81ff">18</span>], d18_tmp);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv_mg</span>(PL_curpad[<span style="color:#ae81ff">19</span>], d19_tmp);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">sv_setnv_mg</span>(PL_curpad[<span style="color:#ae81ff">20</span>], d20_tmp);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">EXTEND</span>(sp, <span style="color:#ae81ff">1</span>);
+</span></span><span style="display:flex;"><span>	<span style="color:#a6e22e">PUSHs</span>((SV<span style="color:#f92672">*</span>)PL_curpad[<span style="color:#ae81ff">20</span>]);
+</span></span><span style="display:flex;"><span>	PUTBACK; PL_op <span style="color:#f92672">=</span> <span style="color:#a6e22e">Perl_pp_sqrt</span>(aTHX); SPAGAIN;
+</span></span><span style="display:flex;"><span>	d5_dx <span style="color:#f92672">=</span> <span style="color:#a6e22e">SvOK</span>(PL_curpad[<span style="color:#ae81ff">5</span>]) <span style="color:#f92672">?</span> <span style="color:#a6e22e">SvNV</span>(PL_curpad[<span style="color:#ae81ff">5</span>]) <span style="color:#f92672">:</span> <span style="color:#ae81ff">0</span>;
+</span></span></code></pre></div><p><code>$lex[const]</code> is now inlined with every -O level, not only for native
+arrays.</p>
+<h1 id="benchmarks">Benchmarks</h1>
+<p>nbody 500000 and spectral-norm 1200, user CPU seconds, best of 3, on
+non-threaded cperl 5.32.0 and perl 5.44.0, compiled with <code>cc_harness</code>
+(gcc -O2), each run only with a load average below 2. Both are in B::C as
+<code>t/nbody.pl</code> and <code>t/spectralnorm.pl</code>, and are tested by <code>t/cc_bench.t</code>.
+&ldquo;CC before&rdquo; is -O2 of the previous version, with <code>-ftype-infer</code> for the
+lexicals, but without the native arrays, the inlined <code>$lex[const]</code> and
+<code>sqrt</code>, and the bug fixes below. The other columns are the new version.</p>
+<table>
+	<thead>
+			<tr>
+					<th></th>
+					<th>perl</th>
+					<th>CC before</th>
+					<th>CC -O1</th>
+					<th>CC -O2,-fno-type-infer</th>
+					<th>CC -O2</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>cperl5.32.0-nt nbody</td>
+					<td>4.81</td>
+					<td>panic</td>
+					<td>1.11</td>
+					<td>1.12</td>
+					<td><strong>0.49</strong></td>
+			</tr>
+			<tr>
+					<td>cperl5.32.0-nt spectral-norm</td>
+					<td>4.66</td>
+					<td>panic</td>
+					<td>2.85</td>
+					<td>2.78</td>
+					<td><strong>2.55</strong></td>
+			</tr>
+			<tr>
+					<td>perl5.44.0-nt nbody</td>
+					<td>3.62</td>
+					<td>1.86</td>
+					<td>1.75</td>
+					<td>1.71</td>
+					<td><strong>0.56</strong></td>
+			</tr>
+			<tr>
+					<td>perl5.44.0-nt spectral-norm</td>
+					<td>4.09</td>
+					<td>panic</td>
+					<td>2.83</td>
+					<td>2.76</td>
+					<td><strong>2.60</strong></td>
+			</tr>
+	</tbody>
+</table>
+<p>nbody with -O2 is 9.8x faster than interpreted cperl and 6.5x faster than
+interpreted perl 5.44, and 3.3x faster than the previous B::CC -O2. Most of
+it is <code>-ftype-infer</code> with the native arrays: 2.3x (cperl) and 3.1x (perl5)
+faster than <code>-O2,-fno-type-infer</code>. The rest is from the inlined <code>$lex[const]</code>
+and <code>sqrt</code>: the new -O2 without any inference, 1.71 seconds on perl5, is
+already faster than the previous -O2 with typed lexicals, 1.86 seconds.</p>
+<p>Interpreted, perl 5.44 is faster than cperl 5.32 on both. Compiled, cperl
+is faster on nbody, at every -O level. spectral-norm is about the same on
+both.</p>
+<p>spectral-norm gains less, 1.6-1.8x over perl. Its inner loop calls a sub,
+<code>eval_A($i, $_)</code>, through <code>pp_entersub</code>. Its arguments and its result are
+<code>any</code> until the analysis follows the calls.</p>
+<h1 id="bugs-found-on-the-way">Bugs found on the way</h1>
+<p>Benchmarks are good tests. The previous B::CC could not run spectral-norm
+at all, and nbody not with cperl:</p>
+<ul>
+<li>The value of a block was pushed after <code>pp_leave</code>, which had already cleared
+its lexicals. <code>map { my $s = 7; $s } ...</code> returned empty values, and
+spectral-norm <code>NaN</code> with -O1.</li>
+<li>With -O2 a delayed <code>FREETMPS</code> before <code>pp_mapstart</code> freed the list of the
+map, <code>map { ... } 0 .. $#_</code>: <code>panic: attempt to copy freed scalar</code>.</li>
+</ul>
+<p>And with cperl every <code>for (1 .. $n)</code> died with <code>panic: pp_iter, type=6</code>.
+cperl specializes the <code>iter</code> op at run-time to the iterator of the loop type,
+<code>iter_lazyiv</code>, by changing its <code>op_ppaddr</code> in <code>enteriter</code>. B::CC called the
+generic <code>pp_iter</code> directly. It now calls the <code>op_ppaddr</code> of the op.</p>
+<h1 id="whats-next">What&rsquo;s next</h1>
+<p>Stalin goes much further. Its analysis follows the calls, with the type sets
+of the arguments and the results, and it clones a procedure called with
+different types (polyvariance). B::CC does not follow sub calls yet: <code>$dt</code>
+in <code>advance(0.01)</code> stays <code>any</code>. With the call graph the native arrays could
+also be extended to arrays with variable indices, with a bounds check, to
+<code>$#xs</code> and to arrays filled at run-time.</p>
+<p>The code is in the <a href="https://github.com/rurban/perl-compiler/tree/flow-analysis">flow-analysis
+branch</a> of B::C,
+see <code>perldoc B::CC</code>, sections <code>flow_analysis</code> and <code>native_analysis</code>, and the
+Stalin docs in
+<a href="https://codeberg.org/Bunny351/stalin/src/branch/master/doc">stalin/doc</a>,
+esp. <a href="https://codeberg.org/Bunny351/stalin/src/branch/master/doc/03-flow-analysis.md">03-flow-analysis.md</a>.</p>
+
+        </div>
+
+        
+        
+        <div class="article-toc" style="display:none;">
+            <h3>Contents</h3>
+            <nav id="TableOfContents">
+  <ul>
+    <li><a href="#my-x-is-not-undef"><code>my $x;</code> is not undef</a></li>
+  </ul>
+</nav>
+        </div>
+        
+        
+
+        
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.slim.min.js" integrity="sha256-/SIrNqv8h6QGKDuNoLGA4iret+kyesCkHGzVUUV0shc=" crossorigin="anonymous"></script>
+        <script>
+            (function() {
+                var $toc = $('#TableOfContents');
+                if ($toc.length > 0) {
+                    var $window = $(window);
+
+                    function onScroll(){
+                        var currentScroll = $window.scrollTop();
+                        var h = $('.article-entry h1, .article-entry h2, .article-entry h3, .article-entry h4, .article-entry h5, .article-entry h6');
+                        var id = "";
+                        h.each(function (i, e) {
+                            e = $(e);
+                            if (e.offset().top - 10 <= currentScroll) {
+                                id = e.attr('id');
+                            }
+                        });
+                        var active = $toc.find('a.active');
+                        if (active.length == 1 && active.eq(0).attr('href') == '#' + id) return true;
+
+                        active.each(function (i, e) {
+                            $(e).removeClass('active').siblings('ul').hide();
+                        });
+                        $toc.find('a[href="#' + id + '"]').parentsUntil('#TableOfContents').each(function (i, e) {
+                            $(e).children('a').addClass('active').siblings('ul').show();
+                        });
+                    }
+
+                    $window.on('scroll', onScroll);
+                    $(document).ready(function() {
+                        $toc.find('a').parent('li').find('ul').hide();
+                        onScroll();
+                        document.getElementsByClassName('article-toc')[0].style.display = '';
+                    });
+                }
+            })();
+        </script>
+        
+
+
+        
+        <footer class="article-footer">
+            <ul class="article-tag-list">
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/perlcc">perlcc
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/bcc">B::CC
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/types">types
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/stalin">stalin
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/cperl">cperl
+                    </a>
+                </li>
+                
+            </ul>
+        </footer>
+        
+    </div>
+    
+<nav id="article-nav">
+    
+    
+    <a href="/blog/cperl-5.32c.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">cperl 5.32c&nbsp;<span>&gt;</span></div>
+    </a>
+    
+</nav>
+
+
+</article>
+
+        
+    </section>
+    <footer id="footer">
+    <div class="outer">
+        <div id="footer-info" class="inner">
+            &copy; 2017 perl11&nbsp;
+            Powered by <a href="https://gohugo.io" target="_blank">Hugo</a> with theme <a href="https://github.com/carsonip/hugo-theme-minos">Minos</a>
+        </div>
+    </div>
+    
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/highlight.min.js" integrity="sha256-KbfTjB0WZ8vvXngdpJGY3Yp3xKk+tttbqClO11anCIU=" crossorigin="anonymous"></script>
+    <script>hljs.initHighlightingOnLoad();</script>
+
+    
+    <script>
+        document.getElementById('main-nav-toggle').addEventListener('click', function () {
+            var header = document.getElementById('header');
+            if (header.classList.contains('mobile-on')) {
+                header.classList.remove('mobile-on');
+            } else {
+                header.classList.add('mobile-on');
+            }
+        });
+    </script>
+</footer>
+
+</div>
+</body>
+</html>
