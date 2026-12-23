@@ -101,9 +101,12 @@ optree, and with it <em>native arrays</em>: lexical arrays of numbers, which are
 compiled to plain C arrays of doubles. It follows the sub calls, for the
 types of the arguments and return values, it does not store dead values
 anymore, and it calls the subs which only compute numbers directly, as C
-functions, also with integers, branches and loops. nbody got 47x faster
-than with the previous B::CC -O2, and is now 90-97x faster than perl,
-spectral-norm is 5.5x faster than perl.</p>
+functions, also with integers, branches, loops and recursion, cloned for
+their argument types. The arrays may grow at run-time, also the ones of a
+sub, and a loop over a range is a C loop. nbody got 43x faster than with
+the previous B::CC -O2,
+and is now 83-90x faster than perl, spectral-norm is 5.4-5.8x faster than
+perl.</p>
 <h1 id="stalins-flow-analysis">Stalin&rsquo;s flow analysis</h1>
 <p>Stalin&rsquo;s central pass is a whole-program, flow-insensitive <em>type-set</em>
 analysis (0CFA-style). Every expression and every variable gets a set of
@@ -477,10 +480,212 @@ from the optree to structured C:</p>
 </span></span><span style="display:flex;"><span>	<span style="color:#1f2328">}</span>
 </span></span><span style="display:flex;"><span>	<span style="color:#cf222e">return</span> d2<span style="color:#1f2328">;</span>
 </span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
-</span></span></code></pre></div><p>Not direct is a sub with a <code>do {} while</code>, a label, a <code>redo</code>, a call of
-itself, or with a logical op whose value is assigned to later in the same
-expression, as in <code>($c ? $x : $y) + ($x = 3)</code>: perl adds the new <code>$x</code>, the
-C temporary would hold the old one.</p>
+</span></span></code></pre></div><p>Not direct is a sub with a <code>do {} while</code>, a label, a <code>redo</code>, or with a
+logical op whose value is assigned to later in the same expression, as in
+<code>($c ? $x : $y) + ($x = 3)</code>: perl adds the new <code>$x</code>, the C temporary would
+hold the old one.</p>
+<h1 id="recursion-and-clones">Recursion and clones</h1>
+<p>The first version of this post ended with a list of what Stalin does and
+B::CC did not. Most of it is done now.</p>
+<p><strong>Recursive subs.</strong> A direct sub was compiled when all subs it calls were
+already direct, so it could never call itself. Now all candidates get their
+C prototype first, then their bodies are compiled, and a sub which calls a
+sub which failed is removed again, until nothing changes. <code>gcd</code> calls
+itself, <code>even</code> and <code>odd</code> call each other:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">sub</span> <span style="color:#6639ba">gcd</span> <span style="color:#1f2328">{</span> <span style="color:#cf222e">use</span> <span style="color:#24292e">integer</span><span style="color:#1f2328">;</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$a</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">];</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$b</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#0550ae">1</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>          <span style="color:#cf222e">return</span> <span style="color:#953800">$a</span> <span style="color:#cf222e">if</span> <span style="color:#953800">$b</span> <span style="color:#0550ae">==</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span> <span style="color:#cf222e">return</span> gcd<span style="color:#1f2328">(</span><span style="color:#953800">$b</span><span style="color:#1f2328">,</span> <span style="color:#953800">$a</span> <span style="color:#953800">%</span> <span style="color:#f6f8fa;background-color:#82071e">$</span><span style="color:#953800">b</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">}</span>
+</span></span></code></pre></div><div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#cf222e">static</span> IV <span style="color:#6639ba">direct8_gcd</span><span style="color:#1f2328">(</span>pTHX_ IV a0<span style="color:#1f2328">,</span> IV a1<span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>	IV d2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> d3 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i3 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">bool</span> b1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d2 <span style="color:#0550ae">=</span> a0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d3 <span style="color:#0550ae">=</span> a1<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	b1 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>d3 <span style="color:#0550ae">==</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>b1<span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">return</span> d2<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>d3 <span style="color:#0550ae">==</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> PL_curcop <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>COP<span style="color:#0550ae">*</span><span style="color:#1f2328">)(</span>OP<span style="color:#0550ae">*</span><span style="color:#1f2328">)</span><span style="color:#0550ae">&amp;</span>cop_list<span style="color:#1f2328">[</span><span style="color:#0550ae">17</span><span style="color:#1f2328">];</span> <span style="color:#6639ba">Perl_croak</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0a3069">&#34;Illegal modulus zero&#34;</span><span style="color:#1f2328">);</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	i2 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>d3 <span style="color:#0550ae">==</span> <span style="color:#0550ae">-</span><span style="color:#0550ae">1</span> <span style="color:#0550ae">?</span> <span style="color:#0550ae">0</span> <span style="color:#0550ae">:</span> d2 <span style="color:#0550ae">%</span> d3<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	i3 <span style="color:#0550ae">=</span> <span style="color:#6639ba">direct8_gcd</span><span style="color:#1f2328">(</span>aTHX_ d3<span style="color:#1f2328">,</span> i2<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">return</span> i3<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
+</span></span></code></pre></div><p>The recursion is on the C stack, but that is not new: B::CC always called
+the C function of a sub from the C function of its caller. A small sub
+overflows the default stack of 8 MB at about 130000 nested calls, as direct
+sub and with the previous version.</p>
+<p><strong>Clones.</strong> Stalin clones a procedure which is called with different types,
+so that each clone is inferred with its own types (polyvariance). B::CC had
+one type set per argument for all calls of a sub. One <code>sq(&quot;7&quot;)</code> somewhere
+made the argument of <code>sq</code> a <code>{int,num,str}</code>, and no call of <code>sq</code> could use a
+C function. Now a closed sub has a <em>variant</em> for each combination of the C
+types <code>IV</code> and <code>NV</code> of the arguments of its calls with numbers. Each variant
+is inferred with the arguments of its own calls only, has its own return
+type, and is its own C function. A call with any other argument uses the
+sub compiled as before.</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">sub</span> <span style="color:#6639ba">fib</span> <span style="color:#1f2328">{</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">];</span> <span style="color:#cf222e">return</span> <span style="color:#953800">$n</span> <span style="color:#cf222e">if</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">;</span> <span style="color:#cf222e">return</span> fib<span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">-</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> <span style="color:#0550ae">+</span> fib<span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">-</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">print</span> fib<span style="color:#1f2328">(</span><span style="color:#0550ae">15</span><span style="color:#1f2328">),</span> <span style="color:#0a3069">&#34; &#34;</span><span style="color:#1f2328">,</span> fib<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;10&#34;</span><span style="color:#1f2328">),</span> <span style="color:#0a3069">&#34;\n&#34;</span><span style="color:#1f2328">;</span>
+</span></span></code></pre></div><div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#57606a">/* closed sub fib({int,num,str}): {int,num,str} */</span>
+</span></span><span style="display:flex;"><span><span style="color:#57606a">/* direct sub fib(IV): direct2_fib_IV() */</span>
+</span></span><span style="display:flex;"><span><span style="color:#57606a">/* direct sub fib(NV): direct3_fib_NV() */</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">static</span> NV <span style="color:#6639ba">direct2_fib_IV</span><span style="color:#1f2328">(</span>pTHX_ IV a0<span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>	IV d1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	NV n2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n3 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n4 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n5 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n6 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">bool</span> b1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d1 <span style="color:#0550ae">=</span> a0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	b1 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>d1 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>b1<span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">return</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d1<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	n2 <span style="color:#0550ae">=</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d1<span style="color:#1f2328">)</span> <span style="color:#0550ae">-</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span><span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	n3 <span style="color:#0550ae">=</span> <span style="color:#6639ba">direct3_fib_NV</span><span style="color:#1f2328">(</span>aTHX_ n2<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	n4 <span style="color:#0550ae">=</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d1<span style="color:#1f2328">)</span> <span style="color:#0550ae">-</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span><span style="color:#0550ae">2</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	n5 <span style="color:#0550ae">=</span> <span style="color:#6639ba">direct3_fib_NV</span><span style="color:#1f2328">(</span>aTHX_ n4<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	n6 <span style="color:#0550ae">=</span> n3 <span style="color:#0550ae">+</span> n5<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">return</span> n6<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
+</span></span></code></pre></div><p><code>fib(15)</code> calls the <code>IV</code> variant. <code>$n - 1</code> is a <code>num</code>, as B::CC computes
+<code>-</code> in doubles, so this one calls the <code>NV</code> variant, which calls itself.
+<code>fib(&quot;10&quot;)</code> calls the sub compiled as every other sub, and there
+<code>fib($n - 1)</code> is again a call of the <code>NV</code> variant: after the first call
+everything runs in C.</p>
+<p>It is a small polyvariance. Stalin splits on all abstract types, here are
+only the two C types a direct sub can have.</p>
+<h1 id="arrays-which-grow">Arrays which grow</h1>
+<p>The native arrays were static: set in a BEGIN block, and only accessed with
+constant indices. That is what the hand-unrolled nbody needs, and not much
+else. Now a lexical array of the main program may be empty at
+compile-time and filled at run-time, by <code>push</code>, <code>@xs = ($x, $y)</code> and
+<code>@xs = (0) x $n</code>, and it may be accessed with any index, <code>$xs[$i]</code>,
+<code>$xs[$_]</code>, <code>$xs[$i + 1]</code>, by <code>$#xs</code> and by its size. Such an array is
+allocated and extended at run-time. It is still only native if all values
+stored into it, anywhere in the program, are <code>int</code> or <code>num</code>.</p>
+<p>With a variable index the question is the bounds check. Stalin proves
+it away where it can, and so does B::CC for the usual loop:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">for</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$j</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">0</span> <span style="color:#0550ae">..</span> <span style="color:#953800">$#xs</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> <span style="color:#953800">$sum</span> <span style="color:#0550ae">+=</span> <span style="color:#953800">$xs</span><span style="color:#1f2328">[</span><span style="color:#953800">$j</span><span style="color:#1f2328">]</span> <span style="color:#1f2328">}</span>
+</span></span></code></pre></div><p><code>$j</code> is only read in the loop, it starts at a number which is not negative
+and ends at <code>$#xs</code>, and <code>@xs</code> is never assigned to again, so it cannot
+shrink. The element is read without a check. And the loop itself is a C
+loop now: for a range perl creates a new SV for each integer and aliases
+the loop variable to it. A <code>for my $i ($from .. $to)</code> whose variable is
+only read and not captured is compiled with <code>$i</code> as <code>IV</code>, in the context
+of a <code>while</code> loop, for <code>next</code>, <code>last</code> and <code>redo</code> (the labels renamed):</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	nix8 <span style="color:#0550ae">=</span> native1_n <span style="color:#0550ae">-</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nend1 <span style="color:#0550ae">=</span> nix8<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	ncur1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	PUTBACK<span style="color:#1f2328">;</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">void</span><span style="color:#1f2328">)</span>PL_ppaddr<span style="color:#1f2328">[</span>OP_ENTERLOOP<span style="color:#1f2328">](</span>aTHX<span style="color:#1f2328">);</span> SPAGAIN<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#900;font-weight:bold">lab_iter</span><span style="color:#1f2328">:</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>ncur1 <span style="color:#0550ae">&gt;</span> nend1<span style="color:#1f2328">)</span> <span style="color:#cf222e">goto</span> lab_leaveloop<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	i8_j <span style="color:#0550ae">=</span> ncur1<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>ncur1 <span style="color:#0550ae">==</span> IV_MAX<span style="color:#1f2328">)</span> nend1 <span style="color:#0550ae">=</span> IV_MIN<span style="color:#1f2328">;</span> <span style="color:#cf222e">else</span> ncur1<span style="color:#0550ae">++</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nix9 <span style="color:#0550ae">=</span> i8_j<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d5_sum <span style="color:#0550ae">=</span> d5_sum <span style="color:#0550ae">+</span> native1<span style="color:#1f2328">[</span>nix9<span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">goto</span> lab_iter<span style="color:#1f2328">;</span>
+</span></span></code></pre></div><p>Any other index is checked as perl does it. A negative index counts from
+the end, a read outside of the array is undef, and a store extends the
+array:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#953800">$zs</span><span style="color:#1f2328">[</span><span style="color:#953800">$i</span><span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$ys</span><span style="color:#1f2328">[</span><span style="color:#953800">$i</span><span style="color:#1f2328">]</span> <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span>
+</span></span></code></pre></div><div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	nix10 <span style="color:#0550ae">=</span> i4_i<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix10 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> nix10 <span style="color:#0550ae">+=</span> native2_n<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nok10 <span style="color:#0550ae">=</span> nix10 <span style="color:#0550ae">&gt;=</span> <span style="color:#0550ae">0</span> <span style="color:#0550ae">&amp;&amp;</span> nix10 <span style="color:#0550ae">&lt;</span> native2_n<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>nok10 <span style="color:#0550ae">?</span> <span style="color:#1f2328">(</span>NV<span style="color:#1f2328">)</span>native2<span style="color:#1f2328">[</span>nix10<span style="color:#1f2328">]</span> <span style="color:#0550ae">:</span> <span style="color:#0550ae">0.0</span><span style="color:#1f2328">);</span>	<span style="color:#57606a">/* add */</span>
+</span></span><span style="display:flex;"><span>	d12_tmp <span style="color:#0550ae">=</span> lnv0 <span style="color:#0550ae">+</span> rnv0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nix11 <span style="color:#0550ae">=</span> i4_i<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix11 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> nix11 <span style="color:#0550ae">+=</span> native3_n<span style="color:#1f2328">;</span> <span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix11 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#6639ba">DIE</span><span style="color:#1f2328">(</span>aTHX_ PL_no_aelem<span style="color:#1f2328">,</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">int</span><span style="color:#1f2328">)(</span>nix11 <span style="color:#0550ae">-</span> native3_n<span style="color:#1f2328">));</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix11 <span style="color:#0550ae">&gt;=</span> native3_n<span style="color:#1f2328">)</span> <span style="color:#6639ba">native_grow_nv</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0550ae">&amp;</span>native3<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native3_u<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native3_n<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native3_max<span style="color:#1f2328">,</span> nix11 <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	native3_u<span style="color:#1f2328">[</span>nix11<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	native3<span style="color:#1f2328">[</span>nix11<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>NV<span style="color:#1f2328">)(</span>d12_tmp<span style="color:#1f2328">);</span>
+</span></span></code></pre></div><p><code>native3_u</code> is the price of such a store. <code>$zs[$i] = 1</code> with <code>$i</code> beyond
+the end creates the elements between, and in perl they are undef, not 0.
+An array with a store which is not proven to be in the array has a map of
+its undefined elements, which every load checks. <code>defined $zs[0]</code> is still
+false then, and <code>$zs[0] + 1</code> is 1.</p>
+<h2 id="the-arrays-of-a-sub">The arrays of a sub</h2>
+<p>All this was for the lexical arrays of the main program, which exist once.
+<code>my @flags</code> in a sub is a new array for each call, with a recursive sub
+several of them at the same time, and in a loop body a new one for each
+iteration. A static C array cannot do that.</p>
+<p>So the array of a sub is local to the C function of the sub. Its elements
+are the buffer of an SV, which the declaration creates and registers with
+<code>SAVEFREESV</code>: it is freed at the end of the scope of the declaration,
+exactly where perl clears the lexical, also when the sub dies. The size is
+the <code>SvIVX</code> of this SV, so that all of its state is in memory and the only
+C variable is the pointer to the SV: a <code>die</code> which is caught by an <code>eval</code>
+in the sub comes back by <code>longjmp</code>, and C variables changed since the
+<code>setjmp</code> would be lost. No closure may capture such an array, it may not
+be used in a sort block, which B::CC compiles to its own C function, and
+<code>my @a if $x;</code> is not a declaration which is always run.</p>
+<p>A direct sub may have such arrays too, with <code>push</code> and the list
+assignments. It enters a scope and leaves it with each <code>return</code>. The sieve
+as a sub is one C function now:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">sub</span> <span style="color:#6639ba">sieve</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">my</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">my</span> <span style="color:#953800">$count</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">my</span> <span style="color:#953800">@flags</span> <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> x <span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">for</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$i</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">2</span> <span style="color:#0550ae">..</span> <span style="color:#953800">$n</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#cf222e">next</span> <span style="color:#cf222e">unless</span> <span style="color:#953800">$flags</span><span style="color:#1f2328">[</span><span style="color:#953800">$i</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#cf222e">for</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">my</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$i</span> <span style="color:#0550ae">+</span> <span style="color:#953800">$i</span><span style="color:#1f2328">;</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">&lt;=</span> <span style="color:#953800">$n</span><span style="color:#1f2328">;</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">+=</span> <span style="color:#953800">$i</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> <span style="color:#953800">$flags</span><span style="color:#1f2328">[</span><span style="color:#953800">$k</span><span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>    <span style="color:#953800">$count</span><span style="color:#0550ae">++</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#953800">$count</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
+</span></span></code></pre></div><div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#57606a">#define native1 ((IV*)SvPVX(native1_sv))
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">#define native1_n SvIVX(native1_sv)
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">#define native1_u SvPVX(native1_usv)
+</span></span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">static</span> IV <span style="color:#6639ba">direct1_sieve</span><span style="color:#1f2328">(</span>pTHX_ NV a0<span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>	IV d2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i4 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i5 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> d7 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i6 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i10 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> i11 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	NV d1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n3 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> n8 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> d10 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">bool</span> b7 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> b9 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	SV <span style="color:#0550ae">*</span>native1_sv <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">*</span>native1_usv <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	ENTER<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d1 <span style="color:#0550ae">=</span> a0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	i1 <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	n3 <span style="color:#0550ae">=</span> d1 <span style="color:#0550ae">+</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span><span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	i2 <span style="color:#0550ae">=</span> <span style="color:#6639ba">I_V</span><span style="color:#1f2328">(</span>n3<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>native1_sv<span style="color:#1f2328">)</span> <span style="color:#6639ba">SvIV_set</span><span style="color:#1f2328">(</span>native1_sv<span style="color:#1f2328">,</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">);</span> <span style="color:#cf222e">else</span> native1_sv <span style="color:#0550ae">=</span> <span style="color:#6639ba">cc_native_new</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0550ae">8</span> <span style="color:#0550ae">*</span> <span style="color:#cf222e">sizeof</span><span style="color:#1f2328">(</span>IV<span style="color:#1f2328">));</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">!</span>native1_usv<span style="color:#1f2328">)</span> native1_usv <span style="color:#0550ae">=</span> <span style="color:#6639ba">cc_native_new</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0550ae">8</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	native1_n <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#6639ba">cc_native_grow</span><span style="color:#1f2328">(</span>aTHX_ native1_sv<span style="color:#1f2328">,</span> native1_usv<span style="color:#1f2328">,</span> i2<span style="color:#1f2328">,</span> <span style="color:#cf222e">sizeof</span><span style="color:#1f2328">(</span>IV<span style="color:#1f2328">));</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">for</span> <span style="color:#1f2328">(</span>i2 <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span> i2 <span style="color:#0550ae">&lt;</span> native1_n<span style="color:#1f2328">;</span> i2<span style="color:#0550ae">++</span><span style="color:#1f2328">)</span> native1<span style="color:#1f2328">[</span>i2<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> i1<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>native1_n <span style="color:#0550ae">&gt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#6639ba">Zero</span><span style="color:#1f2328">(</span>native1_u<span style="color:#1f2328">,</span> native1_n<span style="color:#1f2328">,</span> <span style="color:#cf222e">char</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">!</span><span style="color:#1f2328">(</span>d1 <span style="color:#0550ae">&gt;</span> <span style="color:#1f2328">(</span>NV<span style="color:#1f2328">)</span>IV_MIN <span style="color:#0550ae">&amp;&amp;</span> d1 <span style="color:#0550ae">&lt;</span> <span style="color:#1f2328">(</span>NV<span style="color:#1f2328">)(</span>IV_MAX <span style="color:#0550ae">/</span> <span style="color:#0550ae">2</span> <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> <span style="color:#0550ae">*</span> <span style="color:#0550ae">2.0</span><span style="color:#1f2328">))</span> <span style="color:#1f2328">{</span> PL_curcop <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>COP<span style="color:#0550ae">*</span><span style="color:#1f2328">)(</span>OP<span style="color:#0550ae">*</span><span style="color:#1f2328">)</span><span style="color:#0550ae">&amp;</span>cop_list<span style="color:#1f2328">[</span><span style="color:#0550ae">5</span><span style="color:#1f2328">];</span> <span style="color:#6639ba">Perl_croak</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0a3069">&#34;Range iterator outside integer range&#34;</span><span style="color:#1f2328">);</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	i4 <span style="color:#0550ae">=</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	i5 <span style="color:#0550ae">=</span> <span style="color:#6639ba">I_V</span><span style="color:#1f2328">(</span>d1<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">while</span> <span style="color:#1f2328">(</span>i4 <span style="color:#0550ae">&lt;=</span> i5<span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>		d7 <span style="color:#0550ae">=</span> i4<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>i4 <span style="color:#0550ae">==</span> IV_MAX<span style="color:#1f2328">)</span> i5 <span style="color:#0550ae">=</span> IV_MIN<span style="color:#1f2328">;</span> <span style="color:#cf222e">else</span> i4<span style="color:#0550ae">++</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		i6 <span style="color:#0550ae">=</span> d7<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>i6 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> i6 <span style="color:#0550ae">+=</span> native1_n<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		b7 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>i6 <span style="color:#0550ae">&gt;=</span> <span style="color:#0550ae">0</span> <span style="color:#0550ae">&amp;&amp;</span> i6 <span style="color:#0550ae">&lt;</span> native1_n<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">!</span><span style="color:#1f2328">((</span>b7 <span style="color:#0550ae">?</span> native1<span style="color:#1f2328">[</span>i6<span style="color:#1f2328">]</span> <span style="color:#0550ae">:</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#0550ae">!=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">))</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>			<span style="color:#cf222e">continue</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>		n8 <span style="color:#0550ae">=</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d7<span style="color:#1f2328">)</span> <span style="color:#0550ae">+</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d7<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>		d10 <span style="color:#0550ae">=</span> n8<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#cf222e">while</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>			b9 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>d10 <span style="color:#0550ae">&lt;=</span> d1<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>			<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">!</span>b9<span style="color:#1f2328">)</span> <span style="color:#cf222e">break</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>			i10 <span style="color:#0550ae">=</span> <span style="color:#6639ba">I_V</span><span style="color:#1f2328">(</span>d10<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>			<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>i10 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> i10 <span style="color:#0550ae">+=</span> native1_n<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>			<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>i10 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> PL_curcop <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>COP<span style="color:#0550ae">*</span><span style="color:#1f2328">)(</span>OP<span style="color:#0550ae">*</span><span style="color:#1f2328">)</span><span style="color:#0550ae">&amp;</span>cop_list<span style="color:#1f2328">[</span><span style="color:#0550ae">7</span><span style="color:#1f2328">];</span> <span style="color:#6639ba">Perl_croak</span><span style="color:#1f2328">(</span>aTHX_ PL_no_aelem<span style="color:#1f2328">,</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">int</span><span style="color:#1f2328">)(</span>i10 <span style="color:#0550ae">-</span> native1_n<span style="color:#1f2328">));</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>			<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>i10 <span style="color:#0550ae">&gt;=</span> native1_n<span style="color:#1f2328">)</span> <span style="color:#6639ba">cc_native_grow</span><span style="color:#1f2328">(</span>aTHX_ native1_sv<span style="color:#1f2328">,</span> native1_usv<span style="color:#1f2328">,</span> i10 <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">sizeof</span><span style="color:#1f2328">(</span>IV<span style="color:#1f2328">));</span>
+</span></span><span style="display:flex;"><span>			native1_u<span style="color:#1f2328">[</span>i10<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>			native1<span style="color:#1f2328">[</span>i10<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>			d10 <span style="color:#0550ae">=</span> d10 <span style="color:#0550ae">+</span> <span style="color:#1f2328">((</span>NV<span style="color:#1f2328">)</span>d7<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>		<span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>		d2 <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>IV<span style="color:#1f2328">)((</span>UV<span style="color:#1f2328">)</span>d2 <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	i11 <span style="color:#0550ae">=</span> d2<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	LEAVE<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">return</span> i11<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
+</span></span></code></pre></div><p><code>$n</code> is a <code>num</code> here, the sub is called with <code>$ARGV[0] + 0</code>, so <code>$k</code> is a
+double too. Neither index is proven to be in <code>@flags</code>, <code>$n</code> is no <code>$#flags</code>,
+so both are checked.</p>
 <h1 id="benchmarks">Benchmarks</h1>
 <p>nbody 500000 and spectral-norm 1200, user CPU seconds, on non-threaded
 cperl 5.32.0 and perl 5.44.0, both built with LTO, compiled with
@@ -504,49 +709,136 @@ lexicals, but without the native arrays, the inlined <code>$lex[const]</code> an
 	<tbody>
 			<tr>
 					<td>cperl5.32.0 nbody</td>
-					<td>3.69</td>
+					<td>3.70</td>
 					<td>panic</td>
-					<td>1.09</td>
-					<td>1.06</td>
-					<td><strong>0.038</strong></td>
+					<td>1.07</td>
+					<td>1.08</td>
+					<td><strong>0.041</strong></td>
 			</tr>
 			<tr>
 					<td>cperl5.32.0 spectral-norm</td>
-					<td>4.46</td>
+					<td>4.52</td>
 					<td>panic</td>
-					<td>2.54</td>
-					<td>2.49</td>
-					<td><strong>0.80</strong></td>
+					<td>2.57</td>
+					<td>2.65</td>
+					<td><strong>0.78</strong></td>
 			</tr>
 			<tr>
 					<td>perl5.44.0 nbody</td>
-					<td>3.52</td>
-					<td>1.85</td>
-					<td>1.51</td>
-					<td>1.54</td>
-					<td><strong>0.039</strong></td>
+					<td>3.50</td>
+					<td>1.81</td>
+					<td>1.55</td>
+					<td>1.53</td>
+					<td><strong>0.042</strong></td>
 			</tr>
 			<tr>
 					<td>perl5.44.0 spectral-norm</td>
-					<td>4.34</td>
+					<td>4.40</td>
 					<td>panic</td>
-					<td>2.44</td>
-					<td>2.47</td>
-					<td><strong>0.80</strong></td>
+					<td>2.48</td>
+					<td>2.54</td>
+					<td><strong>0.81</strong></td>
 			</tr>
 	</tbody>
 </table>
-<p>nbody with -O2 is 97x faster than interpreted cperl and 90x faster than
-interpreted perl 5.44, and 47x faster than the previous B::CC -O2. All of
-it needs <code>-ftype-infer</code>: -O2 is 28x (cperl) and 39x (perl5) faster than
+<p>nbody with -O2 is 90x faster than interpreted cperl and 83x faster than
+interpreted perl 5.44, and 43x faster than the previous B::CC -O2. All of
+it needs <code>-ftype-infer</code>: -O2 is 26x (cperl) and 36x (perl5) faster than
 <code>-O2,-fno-type-infer</code>. With the native arrays alone, the first version of
 this post, it was 0.49 and 0.56 seconds, without the dead stores 0.084 and
-0.082, and with the direct calls it is 0.038 and 0.039.</p>
-<p>spectral-norm with -O2 is 5.6x faster than interpreted cperl, 5.4x faster
-than interpreted perl 5.44 and 3.1-3.2x faster than -O1 or
+0.082, and with the direct calls it is 0.04. At 40 ms the timer is not
+exact anymore, ten runs in a row were between 0.039 and 0.062.</p>
+<p>spectral-norm with -O2 is 5.8x faster than interpreted cperl, 5.4x faster
+than interpreted perl 5.44 and 3.1-3.3x faster than -O1 or
 <code>-O2,-fno-type-infer</code>. Before the direct call of <code>eval_A</code> -O2 needed 2.34
 and 2.09 seconds, with the former builds of both perls.</p>
-<p>In the first runs interpreted cperl 5.32 was 30% slower than perl 5.44 on
+<p>Recursion, clones, growing arrays and C loops changed little for these
+two, measured before and after: nbody 0.038 to 0.041 and 0.042 to 0.042,
+spectral-norm 0.88 to 0.78 with cperl and 0.81 to 0.81 with perl 5.44.
+nbody is unrolled by hand to constant indices, for exactly the reason
+that <code>$a[$i]</code> was slow, and spectral-norm loops over <code>$_</code> and <code>@_</code>. So two
+small programs for the new parts, a recursive <code>fib</code> and a sieve, in the
+main program and as the sub above, called as <code>sieve($n)</code> with
+<code>my $n = $ARGV[0] + 0;</code>, with <code>fib 32</code> and <code>sieve 3000000</code>:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">sub</span> <span style="color:#6639ba">fib</span> <span style="color:#1f2328">{</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">];</span> <span style="color:#cf222e">return</span> <span style="color:#953800">$n</span> <span style="color:#cf222e">if</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">;</span> <span style="color:#cf222e">return</span> fib<span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">-</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> <span style="color:#0550ae">+</span> fib<span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">-</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">print</span> fib<span style="color:#1f2328">(</span><span style="color:#953800">@ARGV</span> <span style="color:#1f2328">?</span> <span style="color:#953800">$ARGV</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">]</span> <span style="color:#1f2328">:</span> <span style="color:#0550ae">20</span><span style="color:#1f2328">),</span> <span style="color:#0a3069">&#34;\n&#34;</span><span style="color:#1f2328">;</span>
+</span></span></code></pre></div><div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">my</span> <span style="color:#953800">$n</span> <span style="color:#0550ae">=</span> <span style="color:#953800">@ARGV</span> <span style="color:#1f2328">?</span> <span style="color:#953800">$ARGV</span><span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">]</span> <span style="color:#0550ae">+</span> <span style="color:#0550ae">0</span> <span style="color:#1f2328">:</span> <span style="color:#0550ae">1000</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">my</span> <span style="color:#953800">$count</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">my</span> <span style="color:#953800">@flags</span> <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">1</span><span style="color:#1f2328">)</span> x <span style="color:#1f2328">(</span><span style="color:#953800">$n</span> <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">for</span> <span style="color:#cf222e">my</span> <span style="color:#953800">$i</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">2</span> <span style="color:#0550ae">..</span> <span style="color:#953800">$n</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">next</span> <span style="color:#cf222e">unless</span> <span style="color:#953800">$flags</span><span style="color:#1f2328">[</span><span style="color:#953800">$i</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#cf222e">for</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">my</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">=</span> <span style="color:#953800">$i</span> <span style="color:#0550ae">+</span> <span style="color:#953800">$i</span><span style="color:#1f2328">;</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">&lt;=</span> <span style="color:#953800">$n</span><span style="color:#1f2328">;</span> <span style="color:#953800">$k</span> <span style="color:#0550ae">+=</span> <span style="color:#953800">$i</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> <span style="color:#953800">$flags</span><span style="color:#1f2328">[</span><span style="color:#953800">$k</span><span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#953800">$count</span><span style="color:#0550ae">++</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">print</span> <span style="color:#0a3069">&#34;$count\n&#34;</span><span style="color:#1f2328">;</span>
+</span></span></code></pre></div><table>
+	<thead>
+			<tr>
+					<th></th>
+					<th>perl</th>
+					<th>CC -O2 previous</th>
+					<th>CC -O2</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>cperl5.32.0 fib</td>
+					<td>1.24</td>
+					<td>1.07</td>
+					<td><strong>0.005</strong></td>
+			</tr>
+			<tr>
+					<td>cperl5.32.0 sieve</td>
+					<td>1.61</td>
+					<td>1.17</td>
+					<td><strong>0.19</strong></td>
+			</tr>
+			<tr>
+					<td>cperl5.32.0 sieve as sub</td>
+					<td>1.34</td>
+					<td>1.11</td>
+					<td><strong>0.096</strong></td>
+			</tr>
+			<tr>
+					<td>perl5.44.0 fib</td>
+					<td>1.26</td>
+					<td>0.89</td>
+					<td><strong>0.005</strong></td>
+			</tr>
+			<tr>
+					<td>perl5.44.0 sieve</td>
+					<td>1.46</td>
+					<td>1.13</td>
+					<td><strong>0.19</strong></td>
+			</tr>
+			<tr>
+					<td>perl5.44.0 sieve as sub</td>
+					<td>1.47</td>
+					<td>1.16</td>
+					<td><strong>0.11</strong></td>
+			</tr>
+	</tbody>
+</table>
+<p>The 0.005 seconds of <code>fib 32</code> are mostly the start of the program.
+<code>fib 40</code>, with 331 million calls, takes about 0.28 seconds. The sieve in
+the main program is 7.6-8.5x faster than perl, as a sub, the C function
+above, 13-14x. In the main program its inner loop is the C-style <code>for</code>,
+with <code>@flags</code> as <code>IV</code> array, and one <code>PP_UNSTACK</code> per iteration is all
+that is left of perl (the labels renamed):</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>  <span style="color:#900;font-weight:bold">lab_cond</span><span style="color:#1f2328">:</span>
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#0550ae">=</span> d1_n<span style="color:#1f2328">;</span> lnv0 <span style="color:#0550ae">=</span> d12_k<span style="color:#1f2328">;</span>	<span style="color:#57606a">/* le */</span>
+</span></span><span style="display:flex;"><span>	b0 <span style="color:#0550ae">=</span> lnv0 <span style="color:#0550ae">&lt;=</span> rnv0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span><span style="color:#0550ae">!</span>b0<span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> <span style="color:#6639ba">PUSHs</span><span style="color:#1f2328">((</span>SV<span style="color:#0550ae">*</span><span style="color:#1f2328">)(</span>b0 <span style="color:#0550ae">?</span> <span style="color:#0550ae">&amp;</span><span style="color:#900;font-weight:bold">PL_sv_yes</span> <span style="color:#1f2328">:</span> <span style="color:#0550ae">&amp;</span>PL_sv_no<span style="color:#1f2328">));</span> <span style="color:#cf222e">goto</span> lab_leaveloop<span style="color:#1f2328">;}</span>
+</span></span><span style="display:flex;"><span>	i12_k <span style="color:#0550ae">=</span> d12_k<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nix6 <span style="color:#0550ae">=</span> i12_k<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix6 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#1f2328">{</span> nix6 <span style="color:#0550ae">+=</span> native1_n<span style="color:#1f2328">;</span> <span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix6 <span style="color:#0550ae">&lt;</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">)</span> <span style="color:#6639ba">DIE</span><span style="color:#1f2328">(</span>aTHX_ PL_no_aelem<span style="color:#1f2328">,</span> <span style="color:#1f2328">(</span><span style="color:#cf222e">int</span><span style="color:#1f2328">)(</span>nix6 <span style="color:#0550ae">-</span> native1_n<span style="color:#1f2328">));</span> <span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>nix6 <span style="color:#0550ae">&gt;=</span> native1_n<span style="color:#1f2328">)</span> <span style="color:#6639ba">native_grow_iv</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#0550ae">&amp;</span>native1<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native1_u<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native1_n<span style="color:#1f2328">,</span> <span style="color:#0550ae">&amp;</span>native1_max<span style="color:#1f2328">,</span> nix6 <span style="color:#0550ae">+</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	native1_u<span style="color:#1f2328">[</span>nix6<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	native1<span style="color:#1f2328">[</span>nix6<span style="color:#1f2328">]</span> <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>IV<span style="color:#1f2328">)(</span><span style="color:#0550ae">0</span><span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	d12_k <span style="color:#0550ae">=</span> d12_k <span style="color:#0550ae">+</span> i9_i<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	PP_UNSTACK<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">goto</span> lab_cond<span style="color:#1f2328">;</span>
+</span></span></code></pre></div><p>In the first runs interpreted cperl 5.32 was 30% slower than perl 5.44 on
 nbody, 4.82 to 3.66 seconds. With the overflow builtins of the compiler it
 skipped the fast path of <code>pp_add</code> and <code>pp_multiply</code> for two NVs, and
 converted them to integers and back. This is fixed in cperl now, both are
@@ -566,14 +858,26 @@ map, <code>map { ... } 0 .. $#_</code>: <code>panic: attempt to copy freed scala
 cperl specializes the <code>iter</code> op at run-time to the iterator of the loop type,
 <code>iter_lazyiv</code>, by changing its <code>op_ppaddr</code> in <code>enteriter</code>. B::CC called the
 generic <code>pp_iter</code> directly. It now calls the <code>op_ppaddr</code> of the op.</p>
+<p>The direct calls had a bug of their own, which neither benchmark showed.
+<code>my $i = 3; print sq($i);</code> printed 0: the 3 was still in the C variable of
+the untyped <code>$i</code>, and the call read the SV. The test for the clones found
+it.</p>
+<p>And a sieve found the next one, in the new code. After a <code>?:</code> B::CC compiles
+the ops which follow once for each branch, up to the next jump target. A
+C loop after <code>my $n = @ARGV ? shift : 1000;</code> was declared twice, and an
+element could be stored with the index variable of the other copy. The C
+variables of an op which are used across basic blocks have one fixed name
+per op now.</p>
 <h1 id="whats-next">What&rsquo;s next</h1>
-<p>Stalin goes much further. It clones a procedure called with different types
-(polyvariance), and all its procedures are C functions, also the recursive
-ones. A direct sub of B::CC may not call itself yet. The loops of
-spectral-norm are still perl ops over <code>@_</code> and lists: the native arrays
-could be extended to arrays with variable indices, with a bounds check, to
-<code>$#xs</code> and to arrays filled at run-time, and a typed loop variable needs no
-SV.</p>
+<p>Stalin still goes further. Its analysis is over all types, B::CC only knows
+numbers: no strings, no hashes, no arrays of arrays. The loops of
+spectral-norm are still perl ops: they run over <code>$_</code> and <code>@_</code>, not over a
+lexical, and <code>map</code> returns a list. A loop over <code>$_</code> could be a C loop too,
+if nothing in its body can see <code>$_</code>. The lexical arrays of a closure are
+not native, and an array filled by <code>map</code> or from a list of unknown length
+is not either. And the types are still
+one set per lexical for the whole sub: with an SSA form a lexical which is
+first a string and then a number would be two variables with two types.</p>
 <p>The code is in the <a href="https://github.com/rurban/perl-compiler/tree/flow-analysis">flow-analysis
 branch</a> of B::C,
 see <code>perldoc B::CC</code>, sections <code>flow_analysis</code>, <code>native_analysis</code>,
@@ -591,6 +895,10 @@ esp. <a href="https://codeberg.org/Bunny351/stalin/src/branch/master/doc/03-flow
             <nav id="TableOfContents">
   <ul>
     <li><a href="#my-x-is-not-undef"><code>my $x;</code> is not undef</a></li>
+  </ul>
+
+  <ul>
+    <li><a href="#the-arrays-of-a-sub">The arrays of a sub</a></li>
   </ul>
 </nav>
         </div>
