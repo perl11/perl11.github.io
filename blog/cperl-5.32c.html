@@ -72,7 +72,7 @@
         
         <div class="article-meta">
             <a href="/blog/cperl-5.32c.html" class="article-date">
-                <time datetime='2026-12-16T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-16</time>
+                <time datetime='2026-12-23T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-23</time>
             </a>
             
             
@@ -289,7 +289,65 @@ natively too.</p>
 my int $sum = 0;
 $sum += $a[$_] for 0..$#a;
 </code></pre>
-<p>Native <code>str</code> is not done yet.</p>
+<p><strong>Native str</strong>: <code>my str</code> lexicals use native str ops now: <code>eq</code>, <code>ne</code>, <code>lt</code>,
+<code>gt</code>, <code>le</code>, <code>ge</code>, <code>cmp</code>, <code>length</code>, <code>ord</code>, the rvalue <code>substr</code>, <code>index</code> and
+<code>rindex</code>, with <code>str</code> and native <code>int</code> arguments. A raw <code>str</code> is the string SV
+itself, so these ops skip the checks for magic, overloading, references and
+numbers, and their int results feed the native int ops directly. Assigning to
+a <code>str</code> stringifies the value: <code>undef</code> becomes the empty string, a reference
+warns.</p>
+<pre><code>my str $s = &quot;the quick brown fox ...&quot;;
+for my int $i (0 .. length($s) - 1) {
+    $n++ if substr($s, $i, 1) eq &quot;o&quot;;
+}
+</code></pre>
+<p>User-space instructions per iteration on an optimized build, against the same
+code when <code>my str</code> was still a boxed <code>Str</code>:</p>
+<table>
+	<thead>
+			<tr>
+					<th></th>
+					<th style="text-align: right">before</th>
+					<th style="text-align: right">my str</th>
+					<th style="text-align: right"></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>substr</code>/<code>eq</code> loop over 176 chars</td>
+					<td style="text-align: right">102402</td>
+					<td style="text-align: right">80347</td>
+					<td style="text-align: right">-21.5%</td>
+			</tr>
+			<tr>
+					<td><code>eq</code>, <code>ne</code>, <code>lt</code>, <code>index</code>, <code>length</code></td>
+					<td style="text-align: right">1443</td>
+					<td style="text-align: right">1168</td>
+					<td style="text-align: right">-19.1%</td>
+			</tr>
+			<tr>
+					<td><code>my str $u = $s; .=; &quot;&lt;$u&gt;&quot;</code></td>
+					<td style="text-align: right">1223</td>
+					<td style="text-align: right">1192</td>
+					<td style="text-align: right">-2.5%</td>
+			</tr>
+	</tbody>
+</table>
+<p>Code without <code>str</code> lexicals runs the same instructions as before.</p>
+<p><strong>Type origins</strong> (<a href="https://github.com/perl11/cperl/issues/415">#415</a>): every
+type now knows where it came from: <em>declared</em> by the user, <em>inferred</em> by the
+compiler, or a <em>hint</em>, observed at run-time and only used behind a guard which
+falls back to the generic code. An inferred type is not treated as a promise
+anymore. Passing an untyped variable, which was assigned from <code>Class-&gt;new</code>, to
+a <code>Str</code> parameter now warns &ldquo;should be Str (not inferred Class)&rdquo; instead of
+dying at compile-time, because the variable may hold something else by then.
+The first hint is a polymorphic inline cache for multi subs, see below.</p>
+<p><strong>The float fast path</strong> (<a href="https://github.com/perl11/cperl/issues/469">#469</a>):
+this one is for untyped code. <code>+</code> and <code>*</code> on two non-integer floating point
+numbers first tried to convert both arguments to integers, on every call,
+which perl5 skips. perl 5.44 was faster than cperl on the nbody benchmark
+because of that. With perl5&rsquo;s fast path back, float heavy code is up to 27%
+faster.</p>
 <h1 id="subs-the-inliner-and-the-op-cloner">Subs, the inliner and the op cloner</h1>
 <p>The <strong>sub inliner</strong> (<a href="https://github.com/perl11/cperl/issues/23">#23</a>) is finally
 merged. Small subs, up to 10 ops, with <code>@_</code> only accessed via <code>$_[N]</code>, <code>shift</code>
@@ -436,6 +494,71 @@ not show up in the cycles on a Zen+, and compiling costs 10-13% more. So it is
 not merged. It found an old core bug, which is fixed in master: a lone
 <code>:prototype(...)</code> attribute was freed during sub creation, and then used by the
 parser.</p>
+<p><strong>Op pointer compression</strong> (<a href="https://github.com/perl11/cperl/issues/440">#440</a>),
+on the <a href="https://github.com/perl11/cperl/tree/feature/op-compress">feature/op-compress</a>
+branch, is the other op layout experiment. An op is mostly pointers to other
+ops, which are almost always nearby in the same slab. So the links (<code>op_next</code>,
+<code>op_sibparent</code>, <code>op_first</code>, <code>op_last</code>, <code>op_other</code>, the loop targets) are stored
+as 16-bit offsets relative to the op, scaled by the op alignment, with an
+escape table for the rare far or unslabbed target. 8-bit offsets need too many
+escapes. This saves 27% of the measured optree struct bytes. All the links go
+through accessor macros now, <code>OpNEXT(o)</code> and <code>OpNEXT_set(o, p)</code>, which expand
+to the plain field in a normal build.</p>
+<p>But decoding <code>op_next</code> in the run loop is not free. In a second variant the
+run-time links <code>op_next</code> and <code>op_other</code> stay absolute pointers, and only the
+tree links are relative. Instructions against master (<code>-O2 -flto</code>, cachegrind):</p>
+<table>
+	<thead>
+			<tr>
+					<th>workload</th>
+					<th style="text-align: right">all links relative</th>
+					<th style="text-align: right"><code>op_next</code>, <code>op_other</code> absolute</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>fib</td>
+					<td style="text-align: right">+7.9%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td>loop</td>
+					<td style="text-align: right">+16.2%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td>hash</td>
+					<td style="text-align: right">+7.3%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td>method calls</td>
+					<td style="text-align: right">+5.0%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td>sort</td>
+					<td style="text-align: right">+9.9%</td>
+					<td style="text-align: right">0%</td>
+			</tr>
+			<tr>
+					<td>Pod::Text</td>
+					<td style="text-align: right">+4.2%</td>
+					<td style="text-align: right">−0.3%</td>
+			</tr>
+			<tr>
+					<td><code>perl -c</code> of mktables</td>
+					<td style="text-align: right">+2.7%</td>
+					<td style="text-align: right">+1.6%</td>
+			</tr>
+	</tbody>
+</table>
+<p>With absolute run-time links the interpreter runs the very same instructions
+as master, the +5-16% were only the decoding. But then <code>BASEOP</code> and <code>LOGOP</code>
+are 8 bytes larger again, and most of the memory win is gone: the peak RSS was
+even 2-6% higher on the small workloads. So neither variant is worth merging,
+and it stays an experiment. The accessor macros are the useful part, for the
+next layout idea.</p>
 <p>Many old bugs of subs and signatures are fixed:</p>
 <ul>
 <li><code>goto &amp;sub</code> into or between subs with signatures leaked the call depth, so
@@ -474,6 +597,42 @@ as pointer to a C copy of their fields, which is copied back after the call;
   extern sub memset(Point $p, int $c, size_t $n) :ptr;
   my $p = Point-&gt;new(1, 2);
   memset($p, 0, ffi::sizeof(&quot;Point&quot;)); # $p-&gt;x == 0
+</code></pre>
+</li>
+<li>
+<p><strong>Multi dispatch</strong> (<a href="https://github.com/perl11/cperl/issues/16">#16</a>):
+<code>multi</code> subs and methods dispatch on their argument types now. A generated
+dispatcher selects the best candidate, left to right without backtracking:
+exact type, subclass via the C3 mro, near coretypes (<code>Int</code> for <code>Num</code>), an
+object with a <code>&quot;&quot;</code> overload for <code>Str</code>, then <code>Scalar</code>, <code>Mu</code> and untyped.
+Multi methods merge the candidates along the mro of the invocant, so a
+subclass can add candidates to an inherited multi method, and roles compose
+theirs into the class.</p>
+<pre><code>  multi sub area (Int $side)        { $side * $side }
+  multi sub area (Num $r)           { 3.14159 * $r * $r }
+  multi sub area (Int $w, Int $h)   { $w * $h }
+</code></pre>
+<p>Calls with declared argument types are bound to their candidate at
+compile-time. The others get the inline cache mentioned above: up to 4
+different argument types per call site skip the dispatcher.</p>
+</li>
+<li>
+<p><strong>Method combinations</strong> (<a href="https://github.com/perl11/cperl/issues/98">#98</a>):
+<code>:before</code>, <code>:after</code> and <code>:around</code> methods in classes and roles, the standard
+method combination of CLOS, without the Moose syntax. Around methods wrap the
+call, most specific first, each calling the next with <code>next::method</code>. Then
+the before methods run, most specific first, the primary method, and the
+after methods, least specific first. They also work around the selected
+candidate of a multi method. Only methods with combinations pay for it,
+plain method calls are as fast as before.</p>
+<pre><code>  class Account {
+    has $balance = 0;
+    method deposit ($amount) { $balance += $amount }
+    method deposit ($amount) :before {
+      die &quot;negative amount\n&quot; if $amount &lt; 0;
+    }
+    method deposit ($amount) :after { $self-&gt;log(&quot;deposit $amount&quot;) }
+  }
 </code></pre>
 </li>
 <li>
@@ -763,10 +922,20 @@ the <code>-Dextras</code> endless loop (<a href="https://github.com/perl11/cperl
 <li>the public headers are <code>-Wconversion</code> clean
 (<a href="https://github.com/perl11/cperl/issues/203">#203</a>).</li>
 </ul>
-<p>The Coro patches for cperl (SLF calls via <code>enterxssub</code>, and the 5.24+ cancel
-crash <a href="https://github.com/perl11/cperl/issues/365">#365</a>) are in
-<a href="https://github.com/rurban/distroprefs">rurban/distroprefs</a>, so <code>cpan Coro</code>
-just works if you installed my distroprefs.</p>
+<p><strong>CPAN.</strong> I smoked the CPAN river, the most depended-on distributions, with
+cperl 5.32. The failures were either real cperl bugs, which got tickets and
+fixes in core (about 40, <a href="https://github.com/perl11/cperl/issues/442">#442</a>
+to <a href="https://github.com/perl11/cperl/issues/483">#483</a>), or modules which
+depend on perl5 internals or on things cperl is deliberately strict about:
+hash pairs, names, the <code>'</code> package separator, no delete while iterating with
+<code>each</code>, read-only <code>@ISA</code> after <code>base.pm</code>, the signature ops. Those got patches:
+137 new patches and 115 new prefs files in
+<a href="https://github.com/rurban/distroprefs">rurban/distroprefs</a> this month, with
+51 older prefs updated or limited to the versions they still apply to. It has
+454 patches for 333 distributions now, from Moose, Mojolicious, Catalyst and
+Dancer to Object::Pad, Future::AsyncAwait, Devel::Cover, Devel::NYTProf and
+Sereal. They are on CPAN under <code>RURBAN/patches</code>, and the prefs are shipped with
+cperl, so <code>cpan Coro</code> or <code>cpan Object::Pad</code> just work.</p>
 <h1 id="ci">CI</h1>
 <p>Travis is gone. Every push is now tested with GitHub Actions on linux default,
 DEBUGGING, threads, quadmath, asan, the LLVM jit, the SwissTable variants,
@@ -775,7 +944,6 @@ in a lockfile.</p>
 <h1 id="whats-next">What&rsquo;s next</h1>
 <ul>
 <li>a tracing jit with type-specialized ops, the only way to make the jit really faster;</li>
-<li>native <code>str</code>;</li>
 <li>a faster single-key lookup in the flat symbol table, to make it the default;</li>
 <li>ports of newer perl5 features: <code>builtin::</code>, stable booleans on top of
 <code>SVppv_STATIC</code>, <code>defer</code>/<code>finally</code>, <code>^^</code>, <code>for my ($k, $v)</code>, <code>0o</code> octals;</li>
@@ -872,15 +1040,9 @@ in a lockfile.</p>
     
 <nav id="article-nav">
     
-    <a href="/blog/bcc-o2-stalin.html" id="article-nav-newer" class="article-nav-link-wrap">
-        <div class="article-nav-title"><span>&lt;</span>&nbsp;
-            B::CC -O2: type inference and native arrays, Stalin style
-        </div>
-    </a>
     
-    
-    <a href="/blog/p2-pvip.html" id="article-nav-older" class="article-nav-link-wrap">
-        <div class="article-nav-title">p2 news: perl5 and perl6 on potion&nbsp;<span>&gt;</span></div>
+    <a href="/blog/bcc-o2-stalin.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">B::CC -O2: type inference and native arrays, Stalin style&nbsp;<span>&gt;</span></div>
     </a>
     
 </nav>
