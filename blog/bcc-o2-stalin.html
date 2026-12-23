@@ -105,7 +105,7 @@ functions, also with integers, branches, loops and recursion, cloned for
 their argument types. The arrays may grow at run-time, also the ones of a
 sub, and a loop over a range is a C loop. nbody got 43x faster than with
 the previous B::CC -O2,
-and is now 83-90x faster than perl, spectral-norm is 5.4-5.8x faster than
+and is now 83-90x faster than perl, spectral-norm is 16-17x faster than
 perl.</p>
 <h1 id="stalins-flow-analysis">Stalin&rsquo;s flow analysis</h1>
 <p>Stalin&rsquo;s central pass is a whole-program, flow-insensitive <em>type-set</em>
@@ -686,6 +686,49 @@ as a sub is one C function now:</p>
 </span></span></code></pre></div><p><code>$n</code> is a <code>num</code> here, the sub is called with <code>$ARGV[0] + 0</code>, so <code>$k</code> is a
 double too. Neither index is proven to be in <code>@flags</code>, <code>$n</code> is no <code>$#flags</code>,
 so both are checked.</p>
+<h2 id="loops-over-_-and-_">Loops over <code>$_</code> and <code>@_</code></h2>
+<p>The inner loops of spectral-norm were left:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#953800">$sum</span> <span style="color:#0550ae">+=</span> eval_A<span style="color:#1f2328">(</span><span style="color:#953800">$i</span><span style="color:#1f2328">,</span> <span style="color:#953800">$_</span><span style="color:#1f2328">)</span> <span style="color:#0550ae">*</span> <span style="color:#953800">$_</span><span style="color:#1f2328">[</span><span style="color:#953800">$_</span><span style="color:#1f2328">]</span> <span style="color:#cf222e">for</span> <span style="color:#0550ae">0</span> <span style="color:#0550ae">..</span> <span style="color:#953800">$#_</span><span style="color:#1f2328">;</span>
+</span></span></code></pre></div><p><code>$_</code> is a global. A sub called in the body, the <code>FETCH</code> of a tied
+argument, or a reference taken in the body may see it or change it, so
+it cannot be only an <code>IV</code> as the <code>$i</code> of <code>for my $i (...)</code>. So the loop
+keeps the context of perl, which saves and restores <code>$_</code>, and the SV of
+<code>$_</code>. But the range is in two C variables, and <code>pp_iter</code> is inlined: it
+sets the integer of the SV, or creates a new SV if anything else holds
+the old one, as perl does.</p>
+<p><code>$_[$_]</code> was a <code>pp_multideref</code>, for which the result of <code>eval_A</code> had to
+be a new mortal SV on the perl stack. Now it is fetched inline, with all
+the cases of perl: a tied <code>@_</code>, an index beyond the end or from the end,
+<code>undef</code> or a reference as index, with their warnings. And the expression
+of a <code>for</code> statement modifier was split into two basic blocks at the
+<code>+=</code>, with both operands written to the perl stack in between: the old
+basic block analysis took the first kid of every list op as a jump
+target. The loop is now:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-c" data-lang="c"><span style="display:flex;"><span>	PUTBACK<span style="color:#1f2328">;</span> PL_op <span style="color:#0550ae">=</span> <span style="color:#6639ba">Perl_pp_enteriter</span><span style="color:#1f2328">(</span>aTHX<span style="color:#1f2328">);</span> SPAGAIN<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	cx <span style="color:#0550ae">=</span> <span style="color:#0550ae">&amp;</span>cxstack<span style="color:#1f2328">[</span>cxstack_ix<span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>	ncur1 <span style="color:#0550ae">=</span> cx<span style="color:#0550ae">-&gt;</span>blk_loop<span style="color:#1f2328">.</span>state_u<span style="color:#1f2328">.</span>lazyiv<span style="color:#1f2328">.</span>cur<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	nend1 <span style="color:#0550ae">=</span> cx<span style="color:#0550ae">-&gt;</span>blk_loop<span style="color:#1f2328">.</span>state_u<span style="color:#1f2328">.</span>lazyiv<span style="color:#1f2328">.</span>end<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#900;font-weight:bold">lab_iter</span><span style="color:#1f2328">:</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>ncur1 <span style="color:#0550ae">&gt;</span> nend1<span style="color:#1f2328">)</span> <span style="color:#cf222e">goto</span> lab_leaveloop<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#6639ba">cc_iter_defsv</span><span style="color:#1f2328">(</span>aTHX_ ncur1<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">if</span> <span style="color:#1f2328">(</span>ncur1 <span style="color:#0550ae">==</span> IV_MAX<span style="color:#1f2328">)</span> nend1 <span style="color:#0550ae">=</span> IV_MIN<span style="color:#1f2328">;</span> <span style="color:#cf222e">else</span> ncur1<span style="color:#0550ae">++</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	ncall1 <span style="color:#0550ae">=</span> <span style="color:#6639ba">direct1_eval_A</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#6639ba">SvIV</span><span style="color:#1f2328">(</span>PL_curpad<span style="color:#1f2328">[</span><span style="color:#0550ae">1</span><span style="color:#1f2328">]),</span> <span style="color:#6639ba">SvIV</span><span style="color:#1f2328">(</span>DEFSV<span style="color:#1f2328">));</span>	<span style="color:#57606a">/* eval_A */</span>
+</span></span><span style="display:flex;"><span>	PL_op <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>OP<span style="color:#0550ae">*</span><span style="color:#1f2328">)</span><span style="color:#0550ae">&amp;</span>unopaux_list<span style="color:#1f2328">[</span><span style="color:#0550ae">0</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>	argelem1 <span style="color:#0550ae">=</span> <span style="color:#6639ba">cc_args_elem</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#6639ba">cc_args_index</span><span style="color:#1f2328">(</span>aTHX_ <span style="color:#6639ba">GvSVn</span><span style="color:#1f2328">(</span>PL_defgv<span style="color:#1f2328">)));</span>
+</span></span><span style="display:flex;"><span>	rnv0 <span style="color:#0550ae">=</span> <span style="color:#6639ba">SvNV</span><span style="color:#1f2328">(</span>argelem1<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	lnv0 <span style="color:#0550ae">=</span> ncall1<span style="color:#1f2328">;</span>	<span style="color:#57606a">/* multiply */</span>
+</span></span><span style="display:flex;"><span>	d4_tmp <span style="color:#0550ae">=</span> lnv0 <span style="color:#0550ae">*</span> rnv0<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	d2_sum <span style="color:#0550ae">=</span> <span style="color:#6639ba">SvNV</span><span style="color:#1f2328">(</span>PL_curpad<span style="color:#1f2328">[</span><span style="color:#0550ae">2</span><span style="color:#1f2328">]);</span>
+</span></span><span style="display:flex;"><span>	d2_sum <span style="color:#0550ae">=</span> d2_sum <span style="color:#0550ae">+</span> d4_tmp<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#6639ba">sv_setnv_mg</span><span style="color:#1f2328">(</span>PL_curpad<span style="color:#1f2328">[</span><span style="color:#0550ae">2</span><span style="color:#1f2328">],</span> d2_sum<span style="color:#1f2328">);</span>
+</span></span><span style="display:flex;"><span>	PP_UNSTACK<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>	<span style="color:#cf222e">goto</span> lab_iter<span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>  <span style="color:#900;font-weight:bold">lab_leaveloop</span><span style="color:#1f2328">:</span>
+</span></span><span style="display:flex;"><span>	PL_op <span style="color:#0550ae">=</span> <span style="color:#1f2328">(</span>OP<span style="color:#0550ae">*</span><span style="color:#1f2328">)</span><span style="color:#0550ae">&amp;</span>binop_list<span style="color:#1f2328">[</span><span style="color:#0550ae">8</span><span style="color:#1f2328">];</span>
+</span></span><span style="display:flex;"><span>	PUTBACK<span style="color:#1f2328">;</span> PL_op <span style="color:#0550ae">=</span> <span style="color:#6639ba">Perl_pp_leaveloop</span><span style="color:#1f2328">(</span>aTHX<span style="color:#1f2328">);</span> SPAGAIN<span style="color:#1f2328">;</span>
+</span></span></code></pre></div><p><code>$sum</code> is still an SV: it is <code>undef</code> before the loop, and returned as
+<code>undef</code> by the <code>map</code> without arguments. This made spectral-norm 3x
+faster, from 0.78 and 0.81 to 0.26 and 0.27 seconds.</p>
 <h1 id="benchmarks">Benchmarks</h1>
 <p>nbody 500000 and spectral-norm 1200, user CPU seconds, on non-threaded
 cperl 5.32.0 and perl 5.44.0, both built with LTO, compiled with
@@ -721,7 +764,7 @@ lexicals, but without the native arrays, the inlined <code>$lex[const]</code> an
 					<td>panic</td>
 					<td>2.57</td>
 					<td>2.65</td>
-					<td><strong>0.78</strong></td>
+					<td><strong>0.26</strong></td>
 			</tr>
 			<tr>
 					<td>perl5.44.0 nbody</td>
@@ -737,7 +780,7 @@ lexicals, but without the native arrays, the inlined <code>$lex[const]</code> an
 					<td>panic</td>
 					<td>2.48</td>
 					<td>2.54</td>
-					<td><strong>0.81</strong></td>
+					<td><strong>0.27</strong></td>
 			</tr>
 	</tbody>
 </table>
@@ -748,15 +791,15 @@ it needs <code>-ftype-infer</code>: -O2 is 26x (cperl) and 36x (perl5) faster th
 this post, it was 0.49 and 0.56 seconds, without the dead stores 0.084 and
 0.082, and with the direct calls it is 0.04. At 40 ms the timer is not
 exact anymore, ten runs in a row were between 0.039 and 0.062.</p>
-<p>spectral-norm with -O2 is 5.8x faster than interpreted cperl, 5.4x faster
-than interpreted perl 5.44 and 3.1-3.3x faster than -O1 or
+<p>spectral-norm with -O2 is 17x faster than interpreted cperl, 16x faster
+than interpreted perl 5.44 and 9.2-9.9x faster than -O1 or
 <code>-O2,-fno-type-infer</code>. Before the direct call of <code>eval_A</code> -O2 needed 2.34
-and 2.09 seconds, with the former builds of both perls.</p>
-<p>Recursion, clones, growing arrays and C loops changed little for these
-two, measured before and after: nbody 0.038 to 0.041 and 0.042 to 0.042,
-spectral-norm 0.88 to 0.78 with cperl and 0.81 to 0.81 with perl 5.44.
-nbody is unrolled by hand to constant indices, for exactly the reason
-that <code>$a[$i]</code> was slow, and spectral-norm loops over <code>$_</code> and <code>@_</code>. So two
+and 2.09 seconds, with the former builds of both perls, with it 0.78 and
+0.81, and with the loops over <code>$_</code> and <code>@_</code> 0.26 and 0.27.</p>
+<p>Recursion, clones, growing arrays and C loops over a lexical changed
+little for these two: nbody is unrolled by hand to constant indices, for
+exactly the reason that <code>$a[$i]</code> was slow, and spectral-norm keeps its
+numbers in <code>@_</code>. So two
 small programs for the new parts, a recursive <code>fib</code> and a sieve, in the
 main program and as the sub above, called as <code>sieve($n)</code> with
 <code>my $n = $ARGV[0] + 0;</code>, with <code>fib 32</code> and <code>sieve 3000000</code>:</p>
@@ -870,10 +913,9 @@ variables of an op which are used across basic blocks have one fixed name
 per op now.</p>
 <h1 id="whats-next">What&rsquo;s next</h1>
 <p>Stalin still goes further. Its analysis is over all types, B::CC only knows
-numbers: no strings, no hashes, no arrays of arrays. The loops of
-spectral-norm are still perl ops: they run over <code>$_</code> and <code>@_</code>, not over a
-lexical, and <code>map</code> returns a list. A loop over <code>$_</code> could be a C loop too,
-if nothing in its body can see <code>$_</code>. The lexical arrays of a closure are
+numbers: no strings, no hashes, no arrays of arrays. The arguments of
+spectral-norm are still SVs in <code>@_</code>, and its <code>map</code> returns a list of
+SVs. The lexical arrays of a closure are
 not native, and an array filled by <code>map</code> or from a list of unknown length
 is not either. And the types are still
 one set per lexical for the whole sub: with an SSA form a lexical which is
@@ -899,6 +941,7 @@ esp. <a href="https://codeberg.org/Bunny351/stalin/src/branch/master/doc/03-flow
 
   <ul>
     <li><a href="#the-arrays-of-a-sub">The arrays of a sub</a></li>
+    <li><a href="#loops-over-_-and-_">Loops over <code>$_</code> and <code>@_</code></a></li>
   </ul>
 </nav>
         </div>
