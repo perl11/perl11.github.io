@@ -72,7 +72,7 @@
         
         <div class="article-meta">
             <a href="/blog/cperl-5.32c.html" class="article-date">
-                <time datetime='2026-12-23T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-23</time>
+                <time datetime='2026-12-24T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-24</time>
             </a>
             
             
@@ -348,6 +348,121 @@ numbers first tried to convert both arguments to integers, on every call,
 which perl5 skips. perl 5.44 was faster than cperl on the nbody benchmark
 because of that. With perl5&rsquo;s fast path back, float heavy code is up to 27%
 faster.</p>
+<p><strong>Type inference, <code>use types::infer</code></strong>
+(<a href="https://github.com/perl11/cperl/issues/488">#488</a>): the native ops above need
+declared types. The new XS extension <code>ext/types-infer</code> infers them, as <code>B::CC -O2</code>
+does for compiled code (see the
+<a href="/blog/bcc-o2-stalin.html">B::CC stalin post</a>), but for the interpreter. With the
+lexical pragma a hook runs on the pristine optree of each new sub, before the
+inliner cache and the optimizer. It collects a set of types for every lexical
+from all its assignments, to a fixpoint, and marks the ops which are proven
+<code>int</code>, <code>num</code> or <code>str</code>. The optimizer then converts them to the native ops, and
+arrays which only ever hold ints or nums to native arrays. Without the pragma
+nothing changes, and the result with it must be the same as without: <code>num</code> is
+only inferred where perl does not observe the difference to its integer
+preferring arithmetic. <code>use types::infer 'float'</code> opts into the semantics of a
+declared <code>num</code>.</p>
+<pre><code>use types::infer;
+sub sum ($n) {
+    my $s = 0;
+    for my $i (0 .. $n) { use integer; $s += $i * 2 }
+    $s
+}
+</code></pre>
+<p>Instructions in millions, on an optimized <code>-O2</code> build:</p>
+<table>
+	<thead>
+			<tr>
+					<th></th>
+					<th style="text-align: right">without</th>
+					<th style="text-align: right">infer</th>
+					<th style="text-align: right"></th>
+					<th style="text-align: right">float</th>
+					<th style="text-align: right"></th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td><code>perl -e1</code></td>
+					<td style="text-align: right">1.94</td>
+					<td style="text-align: right">2.58</td>
+					<td style="text-align: right"></td>
+					<td style="text-align: right">2.61</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td>int loops</td>
+					<td style="text-align: right">218.7</td>
+					<td style="text-align: right">194.1</td>
+					<td style="text-align: right">-11%</td>
+					<td style="text-align: right">194.1</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td><code>use integer</code> hash loop</td>
+					<td style="text-align: right">71.9</td>
+					<td style="text-align: right">56.9</td>
+					<td style="text-align: right">-21%</td>
+					<td style="text-align: right">57.0</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td>float loop with sqrt</td>
+					<td style="text-align: right">209.3</td>
+					<td style="text-align: right">210.0</td>
+					<td style="text-align: right"></td>
+					<td style="text-align: right">127.8</td>
+					<td style="text-align: right">-39%</td>
+			</tr>
+			<tr>
+					<td>int and num arrays in subs</td>
+					<td style="text-align: right">389.8</td>
+					<td style="text-align: right">269.5</td>
+					<td style="text-align: right">-31%</td>
+					<td style="text-align: right">254.1</td>
+					<td style="text-align: right">-35%</td>
+			</tr>
+			<tr>
+					<td>sieve, array of unknown size</td>
+					<td style="text-align: right">183.7</td>
+					<td style="text-align: right">174.3</td>
+					<td style="text-align: right">-5%</td>
+					<td style="text-align: right">174.3</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td>sum of a pushed array</td>
+					<td style="text-align: right">66.0</td>
+					<td style="text-align: right">66.8</td>
+					<td style="text-align: right"></td>
+					<td style="text-align: right">66.8</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td>nbody 2000</td>
+					<td style="text-align: right">104.5</td>
+					<td style="text-align: right">107.6</td>
+					<td style="text-align: right">+3%</td>
+					<td style="text-align: right">107.6</td>
+					<td style="text-align: right"></td>
+			</tr>
+			<tr>
+					<td>spectral-norm 60</td>
+					<td style="text-align: right">79.5</td>
+					<td style="text-align: right">80.5</td>
+					<td style="text-align: right">+1%</td>
+					<td style="text-align: right">80.5</td>
+					<td style="text-align: right"></td>
+			</tr>
+	</tbody>
+</table>
+<p>Loops over ints and arrays inside subs gain 11-35%, float code only with the
+<code>float</code> option. nbody and spectral-norm gain nothing yet, they only pay for the
+analysis: the inference is per sub, and their file-scope lexicals are captured
+by subs. Types across sub calls, for arguments, return values and captured
+lexicals, are the next step. Until then it stays on the
+<a href="https://github.com/perl11/cperl/tree/feature/gh488-types-infer">feature/gh488-types-infer</a>
+branch.</p>
 <h1 id="subs-the-inliner-and-the-op-cloner">Subs, the inliner and the op cloner</h1>
 <p>The <strong>sub inliner</strong> (<a href="https://github.com/perl11/cperl/issues/23">#23</a>) is finally
 merged. Small subs, up to 10 ops, with <code>@_</code> only accessed via <code>$_[N]</code>, <code>shift</code>
@@ -1040,15 +1155,9 @@ in a lockfile.</p>
     
 <nav id="article-nav">
     
-    <a href="/blog/yaml-syck.html" id="article-nav-newer" class="article-nav-link-wrap">
-        <div class="article-nav-title"><span>&lt;</span>&nbsp;
-            syck 0.70: YAML 1.2, the yaml-test-suite, and benchmarks against libyaml
-        </div>
-    </a>
     
-    
-    <a href="/blog/bcc-o2-stalin.html" id="article-nav-older" class="article-nav-link-wrap">
-        <div class="article-nav-title">B::CC -O2: type inference and native arrays, Stalin style&nbsp;<span>&gt;</span></div>
+    <a href="/blog/yaml-syck.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">syck 0.70: YAML 1.2, the yaml-test-suite, and benchmarks against libyaml&nbsp;<span>&gt;</span></div>
     </a>
     
 </nav>
