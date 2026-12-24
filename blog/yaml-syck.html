@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>syck 0.70: YAML 1.2, the yaml-test-suite, and benchmarks against libyaml // perl11 blog</title>
+
+    <meta charset="utf-8">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+    <meta name="author" content="perl11">
+    
+    
+
+        <meta property="og:title" content="syck 0.70: YAML 1.2, the yaml-test-suite, and benchmarks against libyaml" />
+    <meta property="og:description" content="" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en" />
+    <meta property="og:url" content="https://perl11.github.io/blog/yaml-syck.html" />
+    
+
+    <link rel="shortcut icon" href="/favicon.ico">
+
+    <link href="https://perl11.github.io/blog/webfonts/ptserif/main.css" rel='stylesheet' type='text/css'>
+    <link href="https://perl11.github.io/blog/webfonts/source-code-pro/main.css" rel="stylesheet" type="text/css">
+
+    <link rel="stylesheet" href="https://perl11.github.io/blog/css/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/styles/tomorrow.min.css" crossorigin="anonymous" />
+    <link rel="stylesheet" href="https://perl11.github.io/blog/css/code.css">
+    <link href="http://gmpg.org/xfn/11" rel="profile">
+    <meta http-equiv="content-type" content="text/html; charset=utf-8">
+
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+
+    <meta name="description" content="">
+    <meta name="keywords" content="">
+    <meta name="author" content="">
+
+    <meta name="generator" content="Hugo 0.172.2">
+</head>
+
+
+<body>
+<div id="container">
+    <header id="header">
+    <div id="header-outer" class="outer">
+        <div id="header-inner" class="inner">
+            <a id="main-nav-toggle" class="nav-icon" href="javascript:;"></a>
+            <a id="logo" class="logo-text" href="https://perl11.github.io/blog/index.html">perl11 blog</a>
+            <nav id="main-nav">
+                <a class="main-nav-link" href="https://perl11.github.io/">perl11.github.io</a>
+                <a class="main-nav-link" href="https://perl11.github.io/cperl/STATUS.html">cperl</a>
+                <a class="main-nav-link" href="https://www.rperl.org/">rperl</a>
+                <a class="main-nav-link" href="https://github.com/perl11/cperl/">cperl@github</a>
+                <a class="main-nav-link" href="https://docs.perl6.org/">perl6 docs</a>
+                
+            </nav>
+            <nav id="sub-nav">
+                <div id="search-form-wrap">
+                </div>
+            </nav>
+        </div>
+    </div>
+</header>
+
+    <section id="main" class="outer">
+        <article class="article article-type-post" itemscope itemprop="blogPost">
+    <div class="article-inner">
+        
+        <header class="article-header">
+            <h1 class="article-title" itemprop="name">syck 0.70: YAML 1.2, the yaml-test-suite, and benchmarks against libyaml</h1>
+        </header>
+        
+        <div class="article-meta">
+            <a href="/blog/yaml-syck.html" class="article-date">
+                <time datetime='2026-12-24T00:00:00.000&#43;00:00' itemprop="datePublished">2026-12-24</time>
+            </a>
+            
+            
+            
+        </div>
+        <div class="article-entry" itemprop="articleBody">
+            <h1 id="introduction">Introduction</h1>
+<p><a href="https://github.com/rurban/syck">syck</a> is the YAML library of why the
+lucky stiff, from 2003. It was written to make YAML simple for
+scripting languages: a re2c lexer, a bison grammar, and a handler
+which gets every node and turns it into a native value. Ruby shipped
+it since 1.8, until psych, the libyaml binding, replaced it. Perl kept
+it as <a href="https://metacpan.org/pod/YAML::Syck">YAML::Syck</a>, with its own
+copy of the library and its own fixes, php as the syck extension.</p>
+<p>And there it stayed. The last entry in the ChangeLog was 0.60 from
+September 2005. YAML went on to 1.1 and to 1.2, syck stayed at YAML
+1.0, with <code>!!str</code> parsed as a private tag, leaks, use-after-frees, and
+extensions which did not build anymore.</p>
+<p>I took the indeyets fork from github, which collected the extensions,
+merged the node code of the perl copy, fixed the library and the
+extensions, and brought it to YAML 1.2.
+<a href="https://github.com/rurban/syck/releases/tag/0.70">syck 0.70</a>
+is out. It passes the full
+<a href="https://github.com/yaml/yaml-test-suite">yaml-test-suite</a>, which
+libyaml does not. And because everybody says that syck is so much
+faster than libyaml and nobody has numbers, there are numbers below.
+They are not what the README says.</p>
+<h1 id="fixes">Fixes</h1>
+<p>The memory first. All known leaks are gone, which needed an API bump
+to <code>libsyck.so.1</code>. The use-after-free when cleaning up duplicate
+aliases to a single node is fixed. It is 64-bit clean. The CI has an
+AddressSanitizer job, and there
+is a <code>make fuzz</code> target with AFL++ now. The fuzzer found a
+heap-buffer-overflow with an empty <code>!!</code> tag, and a read before the
+buffer after a comment in a <code>%YAML</code> directive.</p>
+<p>YAML::Syck on CPAN got four CVE&rsquo;s fixed in its copy of libsyck this
+summer, with <a href="https://metacpan.org/release/TODDR/YAML-Syck-1.47/changes">1.47</a>.
+I ran their tests against this library. Three do not apply: the anchor
+tables and the block scalar lexer are different code here, and their
+tests passed. One did apply, see below.</p>
+<p>Then the parser:</p>
+<ul>
+<li>Tagged or anchored block collections in a sequence entry, which are
+indented less than their tag or anchor.
+(<a href="https://github.com/rurban/syck/issues/11">#11</a>)</li>
+<li>The five BOM&rsquo;s. UTF-16 and UTF-32 documents are read as UTF-8, a
+BOM inside a document is a syntax error.
+(<a href="https://github.com/rurban/syck/issues/13">#13</a>)</li>
+<li>The emitter quotes scalars which look like document markers, as
+<code>...</code>.</li>
+</ul>
+<p>And the extensions: the ruby extension did not build with gcc 14, and
+crashed when the GC marked a node before it was initialized. lua had a
+use-after-free in <code>load</code>, and <code>dump</code> was broken with Lua 5.4. The php
+extension could not be loaded, because the symbol table functions were
+not exported anymore. The perl <code>Makefile.PL</code> appended the library
+sources again with every run.</p>
+<h1 id="yaml-12">YAML 1.2</h1>
+<p>YAML 1.2 is the default now
+(<a href="https://github.com/rurban/syck/issues/12">#12</a>), with the implicit
+types of its core schema: only <code>true</code> and <code>false</code> are bools, octals
+need the <code>0o</code> prefix, no base 60, no commas in numbers, no timestamps,
+no merge keys. With the python extension:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#0550ae">&gt;&gt;&gt;</span> syck<span style="color:#0550ae">.</span>load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;[yes, no, on, 017, 0o17, 0x1F, 1:30, true, ~]&#34;</span><span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">[</span><span style="color:#0a3069">&#39;yes&#39;</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#39;no&#39;</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#39;on&#39;</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">17</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">15</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">31</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#39;1:30&#39;</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">True</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">None</span><span style="color:#1f2328">]</span>
+</span></span><span style="display:flex;"><span><span style="color:#0550ae">&gt;&gt;&gt;</span> syck<span style="color:#0550ae">.</span>load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;[yes, no, on, 017, 0o17, 0x1F, 1:30, true, ~]&#34;</span><span style="color:#1f2328">,</span> version<span style="color:#0550ae">=</span><span style="color:#1f2328">(</span><span style="color:#0550ae">1</span><span style="color:#1f2328">,</span><span style="color:#0550ae">1</span><span style="color:#1f2328">))</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">[</span><span style="color:#cf222e">True</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">False</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">True</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">15</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#39;0o17&#39;</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">31</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">90</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">True</span><span style="color:#1f2328">,</span> <span style="color:#cf222e">None</span><span style="color:#1f2328">]</span>
+</span></span><span style="display:flex;"><span><span style="color:#0550ae">&gt;&gt;&gt;</span> syck<span style="color:#0550ae">.</span>load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;%YAML 1.1</span><span style="color:#0a3069">\n</span><span style="color:#0a3069">--- [yes, 017]&#34;</span><span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">[</span><span style="color:#cf222e">True</span><span style="color:#1f2328">,</span> <span style="color:#0550ae">15</span><span style="color:#1f2328">]</span>
+</span></span></code></pre></div><p>A <code>%YAML 1.1</code> or <code>%YAML 1.0</code> directive selects the old types for its
+document, <code>syck_parser_set_default_version()</code> and
+<code>syck_emitter_set_default_version()</code> for all documents without one.</p>
+<p>The rest of 1.2 is syntax, and it was most of the work:</p>
+<ul>
+<li>JSON is YAML. No space is needed after a comma, nor before the value
+of a quoted key, and a trailing comma is allowed:
+<code>{&quot;a&quot;:1,&quot;b&quot;:[true,null],}</code></li>
+<li><code>%TAG</code> directives and tag handles. Since YAML 1.1 <code>!!str</code> is the
+shorthand for <code>tag:yaml.org,2002:str</code>, and <code>!name</code> is a private tag.
+The emitter writes <code>!!name</code>, <code>!name</code> or <code>!&lt;uri&gt;</code>.</li>
+<li>Flow scalars: line folding in plain and quoted scalars, and all the
+escapes, <code>&quot;\u263A&quot;</code>.</li>
+<li>The block scalar lexer is new: indentation indicators, leading and
+trailing empty lines, tabs in the content.</li>
+<li>Explicit keys without values, values without keys, empty keys,
+single pairs and explicit keys in flow sequences:</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#0550ae">&gt;&gt;&gt;</span> syck<span style="color:#0550ae">.</span>load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;? a</span><span style="color:#0a3069">\n</span><span style="color:#0a3069">? b</span><span style="color:#0a3069">\n</span><span style="color:#0a3069">: c</span><span style="color:#0a3069">\n</span><span style="color:#0a3069">&#34;</span><span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">{</span><span style="color:#0a3069">&#39;a&#39;</span><span style="color:#1f2328">:</span> <span style="color:#cf222e">None</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#39;b&#39;</span><span style="color:#1f2328">:</span> <span style="color:#0a3069">&#39;c&#39;</span><span style="color:#1f2328">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#0550ae">&gt;&gt;&gt;</span> syck<span style="color:#0550ae">.</span>load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;- [a: 1, ? b]</span><span style="color:#0a3069">\n</span><span style="color:#0a3069">&#34;</span><span style="color:#1f2328">)</span>
+</span></span><span style="display:flex;"><span><span style="color:#1f2328">[[{</span><span style="color:#0a3069">&#39;a&#39;</span><span style="color:#1f2328">:</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">},</span> <span style="color:#1f2328">{</span><span style="color:#0a3069">&#39;b&#39;</span><span style="color:#1f2328">:</span> <span style="color:#cf222e">None</span><span style="color:#1f2328">}]]</span>
+</span></span></code></pre></div><ul>
+<li>What is invalid since YAML 1.1 or 1.2 is a syntax error with these
+versions now: tabs as indentation, multiline implicit keys, block
+collections on the line of a key, bad directives, and more. YAML 1.0
+documents are parsed as before.</li>
+</ul>
+<p>There is also a new emitter mode, <code>syck_emitter_preserve_style()</code>. It
+keeps the scalar and collection styles, the anchors, aliases, tags and
+document markers of the parsed nodes. A config file comes out as it
+went in. It is opt-in, the default output did not change, and the
+extensions do not use it yet.</p>
+<h1 id="the-yaml-test-suite">The yaml-test-suite</h1>
+<p>The <a href="https://github.com/yaml/yaml-test-suite">yaml-test-suite</a> is the
+test suite of the YAML spec: 402 tests and subtests in the data
+release which is in the tree. 308 are valid and must parse, 94 are
+invalid and must fail.</p>
+<p>syck 0.70 parses all the valid ones and rejects all the invalid ones.
+It also emits what it parsed, with the new emitter mode, and compares
+it with the expected <code>out.yaml</code>. For 9 tests the nodes are compared
+instead of the text, because their <code>out.yaml</code> contradicts the
+<code>out.yaml</code> of other tests with the very same events.</p>
+<p>The event streams are not there yet. The test driver prints the
+events of the suite, but for 73 tests they do not match the expected
+<code>test.event</code>. Most of them are the invalid tests, where the events
+before the error differ. This is not asserted yet.</p>
+<p>For comparison, libyaml 0.2.5 on the same 402 tests, through the
+<code>CLoader</code> of PyYAML: it rejects 51 of the valid tests and accepts 16
+of the invalid ones.</p>
+<h1 id="extensions">Extensions</h1>
+<p>All extensions build again, and all but cocoa and io are tested in a
+github actions CI.</p>
+<table>
+	<thead>
+			<tr>
+					<th>extension</th>
+					<th>API</th>
+					<th>status</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>perl</td>
+					<td><code>YAML::Syck</code>, <code>JSON::Syck</code></td>
+					<td>the code of YAML::Syck 1.36 on the new library, 33 test files</td>
+			</tr>
+			<tr>
+					<td>ruby</td>
+					<td><code>Syck.load</code>, <code>Syck.dump</code></td>
+					<td>the syck gem, which was once in ruby core, tested with ruby 4.0</td>
+			</tr>
+			<tr>
+					<td>python</td>
+					<td><code>syck.load</code>, <code>syck.load_documents</code>, <code>syck.dump</code></td>
+					<td>new, for Python 3 (<a href="https://github.com/rurban/syck/issues/4">#4</a>)</td>
+			</tr>
+			<tr>
+					<td>php</td>
+					<td><code>syck_load</code>, <code>syck_dump</code></td>
+					<td>tested with php 8.5</td>
+			</tr>
+			<tr>
+					<td>lua</td>
+					<td><code>yaml.load</code>, <code>yaml.dump</code></td>
+					<td>tested with Lua 5.4</td>
+			</tr>
+			<tr>
+					<td>yamlbyte</td>
+					<td>YAML bytecode</td>
+					<td>tested</td>
+			</tr>
+			<tr>
+					<td>cocoa</td>
+					<td></td>
+					<td>in the CI, but github gave me no macOS runner for the last runs</td>
+			</tr>
+			<tr>
+					<td>io</td>
+					<td></td>
+					<td>untested</td>
+			</tr>
+	</tbody>
+</table>
+<p>The ruby, perl, php, lua, cocoa and io extensions keep the YAML 1.0
+types. Nobody who uses them now should get other data with 0.70. With
+perl:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#cf222e">use</span> <span style="color:#24292e">YAML::Syck</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">use</span> <span style="color:#24292e">Data::Dumper</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#953800">$</span><span style="color:#24292e">Data::Dumper::</span><span style="color:#953800">Terse</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span> <span style="color:#953800">$</span><span style="color:#24292e">Data::Dumper::</span><span style="color:#953800">Indent</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">0</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">print</span> Dumper<span style="color:#1f2328">(</span>Load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;[yes, 017, true, ~, 1.5]&#34;</span><span style="color:#1f2328">));</span>
+</span></span><span style="display:flex;"><span><span style="color:#57606a"># [&#39;yes&#39;,&#39;017&#39;,&#39;true&#39;,undef,&#39;1.5&#39;]</span>
+</span></span><span style="display:flex;"><span><span style="color:#953800">$</span><span style="color:#24292e">YAML::Syck::</span><span style="color:#953800">ImplicitTyping</span> <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span>
+</span></span><span style="display:flex;"><span><span style="color:#cf222e">print</span> Dumper<span style="color:#1f2328">(</span>Load<span style="color:#1f2328">(</span><span style="color:#0a3069">&#34;[yes, 017, true, ~, 1.5]&#34;</span><span style="color:#1f2328">));</span>
+</span></span><span style="display:flex;"><span><span style="color:#57606a"># [!!1,15,!!1,undef,&#39;1.5&#39;]</span>
+</span></span></code></pre></div><p>The python extension is new, and has YAML 1.2 as default.</p>
+<p>A note for the perl people: this is not the YAML::Syck from CPAN.
+CPAN has 1.47 from Todd Rinaldo, with its own libsyck 0.61. <code>ext/perl</code>
+here is the 1.36 code with the 0.70 library below it. Both are
+measured below.</p>
+<h1 id="benchmarks">Benchmarks</h1>
+<p>&ldquo;syck is much faster than libyaml&rdquo; is the folklore, and the reason why
+perl and php kept it. It is even in the README. I never saw a number.</p>
+<p>So there is a <code>bench/</code> directory now. A C program parses, loads and
+roundtrips with libsyck and with libyaml, and four scripts load and
+dump with the syck extension and with the libyaml binding of python,
+ruby, php and perl.</p>
+<p>The files are five generated ones: block style records, the same as
+flow style (JSON with spaces), long scalars in all five styles,
+anchors and aliases, and a small config file of 650 bytes for the
+overhead per call. And four real ones: the swagger file of the docker
+API, a kubernetes CRD of the prometheus operator, the <code>default.yml</code> of
+rubocop, and the japanese locale of rails-i18n. They are from 5 KB to
+750 KB.</p>
+<p>Before the timing the C program loads every file with both libraries
+and compares a hash over all nodes, and it loads the emitted documents
+again. All nine files give the very same nodes with both libraries.
+The scripts compare the loaded data of both modules: the same, but for
+the rubocop file with its <code>!ruby/regexp</code> tags, which PyYAML refuses to
+load.</p>
+<p>Measured is the best of five runs on one core of a Ryzen 3 3200U.
+libsyck is compiled with the <code>%optflags</code> of Fedora, as the libyaml of
+the system. The numbers are the throughput of syck divided by the
+throughput of libyaml, as geometric mean over the files. Over 1 syck
+is faster. Differences below 5% are noise.</p>
+<table>
+	<thead>
+			<tr>
+					<th></th>
+					<th>against</th>
+					<th></th>
+					<th>syck / libyaml</th>
+					<th>range over the files</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>C</td>
+					<td>libyaml 0.2.5</td>
+					<td>parse, no types</td>
+					<td><strong>1.16</strong></td>
+					<td>0.92 - 1.71</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td></td>
+					<td>parse, with types</td>
+					<td>1.02</td>
+					<td>0.78 - 1.59</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td></td>
+					<td>load into a tree</td>
+					<td>0.92</td>
+					<td>0.75 - 1.37</td>
+			</tr>
+			<tr>
+					<td>C</td>
+					<td></td>
+					<td>load and emit</td>
+					<td>0.73</td>
+					<td>0.57 - 1.15</td>
+			</tr>
+			<tr>
+					<td>python 3.15</td>
+					<td>PyYAML 6.0.3, <code>CSafeLoader</code></td>
+					<td>load</td>
+					<td><strong>7.32</strong></td>
+					<td>5.97 - 9.20</td>
+			</tr>
+			<tr>
+					<td>python 3.15</td>
+					<td>PyYAML 6.0.3, <code>CSafeDumper</code></td>
+					<td>dump</td>
+					<td><strong>8.31</strong></td>
+					<td>6.40 - 10.55</td>
+			</tr>
+			<tr>
+					<td>ruby 4.0</td>
+					<td>psych 5.3.1, <code>unsafe_load</code></td>
+					<td>load</td>
+					<td><strong>2.69</strong></td>
+					<td>2.35 - 3.10</td>
+			</tr>
+			<tr>
+					<td>ruby 4.0</td>
+					<td>psych 5.3.1</td>
+					<td>dump</td>
+					<td>0.49</td>
+					<td>0.44 - 0.56</td>
+			</tr>
+			<tr>
+					<td>php 8.5</td>
+					<td>yaml 2.3.0</td>
+					<td>load</td>
+					<td>1.03</td>
+					<td>0.88 - 1.39</td>
+			</tr>
+			<tr>
+					<td>php 8.5</td>
+					<td>yaml 2.3.0</td>
+					<td>dump</td>
+					<td>0.95</td>
+					<td>0.75 - 1.06</td>
+			</tr>
+			<tr>
+					<td>perl 5.44</td>
+					<td>YAML::XS 0.910</td>
+					<td>load</td>
+					<td>0.67</td>
+					<td>0.60 - 0.85</td>
+			</tr>
+			<tr>
+					<td>perl 5.44</td>
+					<td>YAML::XS 0.910</td>
+					<td>dump</td>
+					<td>1.05</td>
+					<td>0.76 - 1.28</td>
+			</tr>
+	</tbody>
+</table>
+<p>So much for the folklore.</p>
+<p>In C the lexer is as fast as the one of libyaml or faster, with long
+scalars much faster: 131 MB/s against 77 MB/s for the file with the
+strings. libyaml does not resolve any types, so the fair comparison is
+without them. With the implicit typing of syck, which is one more
+re2c lexer over every plain scalar, it is a tie. But syck gives every
+node to a handler, which stores it in a symbol table, and the parent
+looks its kids up there again by id. Building a tree this way is
+slower than <code>yaml_parser_load</code>. And the emitter alone, the roundtrip
+minus the load, runs at 0.63 of the speed of the libyaml emitter.</p>
+<p>With python it is 6 to 10 times faster, in both directions. With ruby
+loading is 2.4 to 3.1 times faster, but dumping takes twice as long as
+with psych, on every single file. With php there is no difference,
+but for the long scalars, which syck loads faster and dumps slower.
+Three bindings of the very same two libraries, and three different
+answers. These numbers measure the bindings, not the libraries. I have
+not profiled them yet.</p>
+<p>And perl, which did keep syck for its speed:</p>
+<table>
+	<thead>
+			<tr>
+					<th>MB/s</th>
+					<th>load: Syck 1.47</th>
+					<th>Syck 0.70</th>
+					<th>XS</th>
+					<th>dump: Syck 1.47</th>
+					<th>Syck 0.70</th>
+					<th>XS</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>anchors.yaml</td>
+					<td>8.7</td>
+					<td>7.6</td>
+					<td>12.6</td>
+					<td>8.0</td>
+					<td>7.4</td>
+					<td>9.8</td>
+			</tr>
+			<tr>
+					<td>config.yaml</td>
+					<td>12.2</td>
+					<td>10.6</td>
+					<td>17.6</td>
+					<td>16.1</td>
+					<td>14.3</td>
+					<td>15.2</td>
+			</tr>
+			<tr>
+					<td>docker-api.yaml</td>
+					<td>16.3</td>
+					<td>15.0</td>
+					<td>22.4</td>
+					<td>20.1</td>
+					<td>18.7</td>
+					<td>14.9</td>
+			</tr>
+			<tr>
+					<td>flow.yaml</td>
+					<td>8.2</td>
+					<td>7.2</td>
+					<td>11.5</td>
+					<td>9.0</td>
+					<td>8.2</td>
+					<td>8.1</td>
+			</tr>
+			<tr>
+					<td>i18n-ja.yml</td>
+					<td>17.6</td>
+					<td>15.1</td>
+					<td>22.2</td>
+					<td>23.4</td>
+					<td>21.8</td>
+					<td>20.5</td>
+			</tr>
+			<tr>
+					<td>k8s-crd.yaml</td>
+					<td>29.1</td>
+					<td>30.3</td>
+					<td>40.9</td>
+					<td>37.5</td>
+					<td>35.1</td>
+					<td>30.8</td>
+			</tr>
+			<tr>
+					<td>records.yaml</td>
+					<td>6.9</td>
+					<td>6.2</td>
+					<td>9.7</td>
+					<td>8.5</td>
+					<td>7.6</td>
+					<td>7.1</td>
+			</tr>
+			<tr>
+					<td>rubocop.yml</td>
+					<td>17.8</td>
+					<td>15.9</td>
+					<td>24.1</td>
+					<td>23.3</td>
+					<td>21.3</td>
+					<td>16.6</td>
+			</tr>
+			<tr>
+					<td>strings.yaml</td>
+					<td>40.7</td>
+					<td>37.7</td>
+					<td>44.6</td>
+					<td>38.4</td>
+					<td>36.2</td>
+					<td>35.2</td>
+			</tr>
+	</tbody>
+</table>
+<p>&ldquo;Syck 1.47&rdquo; is YAML::Syck from CPAN, &ldquo;Syck 0.70&rdquo; is <code>ext/perl</code> with
+the new library, &ldquo;XS&rdquo; is YAML::XS with libyaml. Both YAML::Syck ran
+with <code>$ImplicitTyping</code> and <code>$ImplicitUnicode</code>, because YAML::XS
+resolves the booleans and decodes UTF-8, and then all three load the
+same data.</p>
+<p>YAML::XS loads faster than YAML::Syck. The CPAN version loads at 0.73
+of the speed of YAML::XS, the new one at 0.67. Dumping is about the
+same, 1.11 and 1.05, with YAML::Syck a bit faster with the real files.
+And the new library is 8 to 9% slower than the old one in perl, in
+both directions. I do not know yet where.</p>
+<h1 id="two-bugs-in-070">Two bugs in 0.70</h1>
+<p>The benchmark was not finished when it found the first bug. The file
+with the long scalars had 9901 nodes with libyaml, and 452 with syck.
+No error.</p>
+<p>syck reads its input in chunks of 4096 bytes. When a line of a block
+scalar ended exactly at the end of the buffer, the next read did not
+move the pointers back to the start of the buffer, the new block
+scalar lexer saw the limit before its cursor, and took it for the end
+of the stream. The document just ended there. The check in
+<code>syck_move_tokens</code> was off by one. why had fixed that in 2006 already,
+and it came back in my fork a year ago, with a cleanup. The old lexer
+never asked at this position. My new one did.</p>
+<p>Nothing found it. The biggest of the 402 tests of the yaml-test-suite
+has 644 bytes, and none of the 15451 inputs in the queue of AFL has
+4096. There is a test now, which moves the end of the buffer over
+every byte of all five scalar styles.</p>
+<p>The second one is CVE-2026-57075, one of the four CVE&rsquo;s which were
+fixed in YAML::Syck 1.47. <code>syck_base64dec</code> indexed its decode table
+with a signed char. A <code>!!binary</code> scalar with bytes over 0x7f did read
+before the table, and the garbage ended up in the decoded string:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-perl" data-lang="perl"><span style="display:flex;"><span><span style="color:#953800">$</span> <span style="color:#953800">perl</span> <span style="color:#0550ae">-</span><span style="color:#24292e">MYAML::</span>Syck <span style="color:#0550ae">-</span>e <span style="color:#0a3069">&#39;print Load(&#34;--- !!binary \x80\x80\x80\x80&#34;)&#39;</span> <span style="color:#0550ae">|</span> xxd
+</span></span><span style="display:flex;"><span><span style="color:#0550ae">00000000</span><span style="color:#1f2328">:</span> f3cc <span style="color:#0550ae">30</span>                                  <span style="color:#0550ae">..</span><span style="color:#0550ae">0</span>
+</span></span></code></pre></div><p>Three bytes of whatever lies before the table. It should be the empty
+string.</p>
+<p>Both are fixed in git, with
+<a href="https://github.com/rurban/syck/pull/72">#72</a>. The 0.70 tarball has
+both. Use master until the next release.</p>
+<h1 id="whats-next">What&rsquo;s next</h1>
+<p>The emitter, and the ruby dumper. The handler and its symbol table,
+which make loading slower than it has to be. The perl binding, which
+should not be slower than the one from CPAN.</p>
+<p>The event streams of the yaml-test-suite. The new emitter mode in the
+extensions, so that a perl or python script can change one value in a
+config file and keep the rest as it was. The security options of the
+perl module in the library: a maximal depth, and a policy for
+duplicate keys.</p>
+<p>And one library again. I asked the maintainer of the old repo, which
+got no commit since 2017, if I may
+<a href="https://github.com/indeyets/syck/issues/23">take it over</a>.</p>
+<p>The code is at <a href="https://github.com/rurban/syck">github.com/rurban/syck</a>,
+the benchmarks in
+<a href="https://github.com/rurban/syck/tree/master/bench">bench/</a>.</p>
+
+        </div>
+
+        
+        
+        <div class="article-toc" style="display:none;">
+            <h3>Contents</h3>
+            <nav id="TableOfContents"></nav>
+        </div>
+        
+        
+
+        
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.slim.min.js" integrity="sha256-/SIrNqv8h6QGKDuNoLGA4iret+kyesCkHGzVUUV0shc=" crossorigin="anonymous"></script>
+        <script>
+            (function() {
+                var $toc = $('#TableOfContents');
+                if ($toc.length > 0) {
+                    var $window = $(window);
+
+                    function onScroll(){
+                        var currentScroll = $window.scrollTop();
+                        var h = $('.article-entry h1, .article-entry h2, .article-entry h3, .article-entry h4, .article-entry h5, .article-entry h6');
+                        var id = "";
+                        h.each(function (i, e) {
+                            e = $(e);
+                            if (e.offset().top - 10 <= currentScroll) {
+                                id = e.attr('id');
+                            }
+                        });
+                        var active = $toc.find('a.active');
+                        if (active.length == 1 && active.eq(0).attr('href') == '#' + id) return true;
+
+                        active.each(function (i, e) {
+                            $(e).removeClass('active').siblings('ul').hide();
+                        });
+                        $toc.find('a[href="#' + id + '"]').parentsUntil('#TableOfContents').each(function (i, e) {
+                            $(e).children('a').addClass('active').siblings('ul').show();
+                        });
+                    }
+
+                    $window.on('scroll', onScroll);
+                    $(document).ready(function() {
+                        $toc.find('a').parent('li').find('ul').hide();
+                        onScroll();
+                        document.getElementsByClassName('article-toc')[0].style.display = '';
+                    });
+                }
+            })();
+        </script>
+        
+
+
+        
+        <footer class="article-footer">
+            <ul class="article-tag-list">
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/yaml">yaml
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/syck">syck
+                    </a>
+                </li>
+                
+                <li class="article-tag-list-item">
+                    <a class="article-tag-list-link" href="https://perl11.github.io/blog//tags/perl5">perl5
+                    </a>
+                </li>
+                
+            </ul>
+        </footer>
+        
+    </div>
+    
+<nav id="article-nav">
+    
+    
+    <a href="/blog/cperl-5.32c.html" id="article-nav-older" class="article-nav-link-wrap">
+        <div class="article-nav-title">cperl 5.32c&nbsp;<span>&gt;</span></div>
+    </a>
+    
+</nav>
+
+
+</article>
+
+        
+    </section>
+    <footer id="footer">
+    <div class="outer">
+        <div id="footer-info" class="inner">
+            &copy; 2017 perl11&nbsp;
+            Powered by <a href="https://gohugo.io" target="_blank">Hugo</a> with theme <a href="https://github.com/carsonip/hugo-theme-minos">Minos</a>
+        </div>
+    </div>
+    
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/9.9.0/highlight.min.js" integrity="sha256-KbfTjB0WZ8vvXngdpJGY3Yp3xKk+tttbqClO11anCIU=" crossorigin="anonymous"></script>
+    <script>hljs.initHighlightingOnLoad();</script>
+
+    
+    <script>
+        document.getElementById('main-nav-toggle').addEventListener('click', function () {
+            var header = document.getElementById('header');
+            if (header.classList.contains('mobile-on')) {
+                header.classList.remove('mobile-on');
+            } else {
+                header.classList.add('mobile-on');
+            }
+        });
+    </script>
+</footer>
+
+</div>
+</body>
+</html>
